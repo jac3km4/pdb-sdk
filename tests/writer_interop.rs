@@ -2,9 +2,8 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use pdb_sdk::builders::{ModuleBuilder, PdbBuilder};
 use pdb_sdk::codeview::DataRegionOffset;
 use pdb_sdk::codeview::symbols::{
@@ -43,41 +42,9 @@ fn assert_anchors(dump: &str, anchors: &[&str]) {
     }
 }
 
-// The shared helper deliberately has a fixed set of dump flags. Keep discovery
-// and error reporting equivalent here for focused type/module inspections.
 fn dump_with_flags(path: &Path, flags: &[&str]) -> Result<String> {
-    llvm::require_dump_tool()?;
-    let executable = if let Some(path) = std::env::var_os("LLVM_PDBUTIL") {
-        std::path::PathBuf::from(path).canonicalize()?
-    } else {
-        ["llvm-pdbutil-18", "llvm-pdbutil"]
-            .into_iter()
-            .find(|name| {
-                Command::new(name)
-                    .arg("--version")
-                    .output()
-                    .is_ok_and(|output| output.status.success())
-            })
-            .context("no working llvm-pdbutil")?
-            .into()
-    };
-    let output = Command::new(&executable)
-        .arg("dump")
-        .args(flags)
-        .arg(path)
-        .output()
-        .with_context(|| format!("failed to execute {}", executable.display()))?;
-    if !output.status.success() {
-        bail!(
-            "{} failed to dump {}: {}\nstdout: {}\nstderr: {}",
-            executable.display(),
-            path.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-    }
-    Ok(normalized(&String::from_utf8(output.stdout)?))
+    let tool = llvm::require_dump_tool()?;
+    Ok(normalized(&tool.dump_with_flags(path, flags)?))
 }
 
 fn module(name: &str, index: u16) -> ModuleBuilder {

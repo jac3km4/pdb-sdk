@@ -12,7 +12,7 @@ use crate::hash::Table;
 use crate::result::{Error, Result};
 use crate::{Guid, StreamIndex, codecs, constants, impl_bitfield_specifier_codecs};
 
-const SUPPORTED_VERSIOMS: &[PdbVersion] = &[
+const SUPPORTED_VERSIONS: &[PdbVersion] = &[
     PdbVersion::Vc70,
     PdbVersion::Vc80,
     PdbVersion::Vc110,
@@ -34,7 +34,7 @@ impl PdbInfo {
     /// Decodes an Info stream with version VC70, VC80, VC110, or VC140.
     pub fn read<R: io::Read>(mut reader: R) -> Result<Self> {
         let header = PdbInfoHeader::decode((), &mut reader)?;
-        if !SUPPORTED_VERSIOMS.contains(&header.version) {
+        if !SUPPORTED_VERSIONS.contains(&header.version) {
             return Err(Error::UnsupportedFeature("Invalid PDB stream version"));
         }
         let named_streams = NamedStreams::decode((), &mut reader)?;

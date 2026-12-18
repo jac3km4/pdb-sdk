@@ -5,6 +5,15 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+const DEFAULT_DUMP_FLAGS: &[&str] = &[
+    "--summary",
+    "--types",
+    "--ids",
+    "--publics",
+    "--globals",
+    "--gsi-records",
+];
+
 #[derive(Debug)]
 pub struct LlvmTool {
     executable: PathBuf,
@@ -34,7 +43,7 @@ impl LlvmTool {
         Ok(())
     }
 
-    fn dump_command(&self, pdb_path: &Path) -> Result<Command> {
+    fn dump_command(&self, pdb_path: &Path, flags: &[&str]) -> Result<Command> {
         if self
             .executable
             .file_stem()
@@ -46,27 +55,25 @@ impl LlvmTool {
             );
         }
         let mut command = Command::new(&self.executable);
-        command.args([
-            "dump",
-            "--summary",
-            "--types",
-            "--ids",
-            "--publics",
-            "--globals",
-            "--gsi-records",
-        ]);
-        command.arg(pdb_path);
+        command.arg("dump").args(flags).arg(pdb_path);
         Ok(command)
     }
 
     pub fn dump(&self, pdb_path: &Path) -> Result<String> {
-        let output = self.dump_command(pdb_path)?.output().with_context(|| {
-            format!(
-                "failed to execute {} dump for {}",
-                self.executable.display(),
-                pdb_path.display()
-            )
-        })?;
+        self.dump_with_flags(pdb_path, DEFAULT_DUMP_FLAGS)
+    }
+
+    pub fn dump_with_flags(&self, pdb_path: &Path, flags: &[&str]) -> Result<String> {
+        let output = self
+            .dump_command(pdb_path, flags)?
+            .output()
+            .with_context(|| {
+                format!(
+                    "failed to execute {} dump for {}",
+                    self.executable.display(),
+                    pdb_path.display()
+                )
+            })?;
         if !output.status.success() {
             bail!(
                 "{} failed to dump {}: {}\nstdout: {}\nstderr: {}",
@@ -84,7 +91,7 @@ impl LlvmTool {
 pub fn require_dump_tool() -> Result<LlvmTool> {
     let tool = if let Some(path) = env::var_os("LLVM_PDBUTIL") {
         let tool = find_with_override(Some(&path))?.expect("explicit override returned no tool");
-        tool.dump_command(Path::new("probe.pdb"))?;
+        tool.dump_command(Path::new("probe.pdb"), &[])?;
         Some(tool)
     } else {
         ["llvm-pdbutil-18", "llvm-pdbutil"]
@@ -155,7 +162,7 @@ mod tests {
     #[test]
     fn dump_subcommand_and_paths_are_separate_arguments() -> Result<()> {
         let tool = LlvmTool::new(PathBuf::from("tools with spaces/llvm-pdbutil"));
-        let command = tool.dump_command(Path::new("input file.pdb"))?;
+        let command = tool.dump_command(Path::new("input file.pdb"), DEFAULT_DUMP_FLAGS)?;
         assert_eq!(command.get_program(), tool.executable.as_os_str());
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
@@ -195,7 +202,7 @@ mod tests {
     #[test]
     fn standalone_yaml2pdb_cannot_dump() {
         let tool = LlvmTool::new(PathBuf::from("tools/yaml2pdb.exe"));
-        let error = tool.dump_command(Path::new("input.pdb")).unwrap_err();
+        let error = tool.dump_command(Path::new("input.pdb"), &[]).unwrap_err();
         assert!(error.to_string().contains("dump requires llvm-pdbutil"));
     }
 }

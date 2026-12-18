@@ -15,9 +15,7 @@ use crate::module::ModuleLayout;
 use crate::result::{Error, Result};
 use crate::strings::Strings;
 use crate::utils::StrBuf;
-use crate::{
-    StreamIndex, codecs, constants, impl_bitfield_codecs, impl_bitfield_specifier_codecs,
-};
+use crate::{StreamIndex, codecs, constants, impl_bitfield_codecs, impl_bitfield_specifier_codecs};
 
 magic_bytes! {
     #[derive(Debug)]

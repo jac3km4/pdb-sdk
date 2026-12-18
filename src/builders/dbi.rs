@@ -123,9 +123,11 @@ impl DbiBuilder {
         self.debug_streams.push(StreamIndex(u16::MAX)); // framedata
         self.debug_streams.push(StreamIndex(u16::MAX)); // original_section_headers
 
-        let modi_stream_size =
-            u32::try_from(codecs::padded_rem_list::encoded_size(&modules, constants::ENDIANESS))
-                .map_err(|_| declio::Error::new("DBI module info substream exceeds u32"))?;
+        let modi_stream_size = u32::try_from(codecs::padded_rem_list::encoded_size(
+            &modules,
+            constants::ENDIANESS,
+        ))
+        .map_err(|_| declio::Error::new("DBI module info substream exceeds u32"))?;
 
         let header = DbiHeader {
             signature: DbiSignature,

@@ -113,23 +113,8 @@ pub struct BitVector {
 }
 
 impl BitVector {
-    /// Sets the first `n` bits, with zero padding to a 32-bit word boundary.
-    #[allow(unused)]
-    pub fn new_filled(n: u32) -> Self {
-        let words = n.div_ceil(32);
-        let bytes = words * 4;
-        let mut this = Self {
-            words,
-            buf: vec![0; bytes as usize],
-        };
-        for i in 0..n {
-            this.set(i as usize);
-        }
-        this
-    }
-
     /// Returns a bit, or `None` beyond the allocated word storage.
-    #[allow(unused)]
+    #[cfg(test)]
     pub fn get(&self, n: usize) -> Option<bool> {
         let elem = self.buf.get(n / 8)?;
         Some(*elem & (1 << (n % 8)) != 0)
@@ -145,7 +130,7 @@ impl BitVector {
     }
 
     /// Counts the number of ones in the bit vector.
-    #[allow(unused)]
+    #[cfg(test)]
     pub fn count_ones(&self) -> u32 {
         self.buf.iter().map(|b| b.count_ones()).sum()
     }

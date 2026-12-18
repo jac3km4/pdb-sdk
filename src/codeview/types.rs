@@ -754,12 +754,7 @@ mod vft_shape_tests {
         assert_eq!(&bytes[..2], &[0xff, 0xff]);
         let decoded = VftShape::decode((), &mut bytes.as_slice()).unwrap();
         assert_eq!(decoded.slots.len(), usize::from(u16::MAX));
-        assert!(
-            decoded
-                .slots
-                .iter()
-                .all(|s| *s == VFTableSlotKind::Near)
-        );
+        assert!(decoded.slots.iter().all(|s| *s == VFTableSlotKind::Near));
         shape.slots.push(VFTableSlotKind::Near);
         let mut output = vec![];
         assert!(shape.encode((), &mut output).is_err());

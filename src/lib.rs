@@ -55,8 +55,8 @@
 
 pub(crate) use msf::MsfStreamLayout;
 pub use msf::StreamIndex;
+pub(crate) use pdb::BuiltinStream;
 pub use pdb::PdbFile;
-pub(crate) use pdb::{BufMsfStream, BuiltinStream};
 pub use primitives::{Guid, IdIndex, IndexIsZero, Integer, StringOffset, SymbolOffset, TypeIndex};
 pub use publics::Publics;
 pub use strings::Strings;

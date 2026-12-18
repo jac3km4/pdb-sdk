@@ -5,12 +5,12 @@
 //! See LLVM's [MSF guide](https://llvm.org/docs/PDB/MsfFile.html).
 
 use std::fmt;
-use std::io::{self, Read};
+use std::io;
 
 use declio::{Decode, Encode, EncodedSize, magic_bytes};
 
+use crate::constants;
 use crate::result::Result;
-use crate::{BufMsfStream, constants};
 
 pub(crate) const DEFAULT_BLOCK_SIZE: u32 = 4096;
 pub(crate) const EMPTY_BLOCK: &[u8] = &[0; DEFAULT_BLOCK_SIZE as usize];
@@ -302,7 +302,7 @@ where
 }
 
 #[derive(Debug)]
-pub(crate) struct FreeBlockMap(#[allow(unused)] Vec<u8>);
+pub(crate) struct FreeBlockMap;
 
 impl FreeBlockMap {
     /// Calculates the stream layout for the Free Block Map.
@@ -347,17 +347,6 @@ impl FreeBlockMap {
             }
         }
         Ok(())
-    }
-
-    #[allow(unused)]
-    /// Reads the free block map from the MSF stream.
-    pub fn read<R>(mut inner: BufMsfStream<'_, R>) -> Result<FreeBlockMap>
-    where
-        R: io::Read + io::Seek,
-    {
-        let mut buf = Vec::with_capacity(inner.get_ref().length() as usize);
-        inner.read_to_end(&mut buf)?;
-        Ok(FreeBlockMap(buf))
     }
 }
 
