@@ -85,18 +85,32 @@ impl StringsBuilder {
     #[allow(unused)]
     /// Adds a string to the string table builder.
     pub fn add(&mut self, str: &str) -> Result<()> {
-        let offset = self.bytes.len();
+        if str.contains('\0') {
+            return Err(declio::Error::new("string table entry must not contain NUL").into());
+        }
+        let offset = u32::try_from(self.bytes.len())
+            .map_err(|_| declio::Error::new("string table exceeds u32 size"))?;
+        let end = self
+            .bytes
+            .len()
+            .checked_add(str.len())
+            .and_then(|len| len.checked_add(1))
+            .ok_or_else(|| declio::Error::new("string table exceeds u32 size"))?;
+        if u32::try_from(end).is_err() {
+            return Err(declio::Error::new("string table exceeds u32 size").into());
+        }
         self.bytes.write_all(str.as_bytes())?;
         self.bytes.write_all(b"\0")?;
-        self.offsets.push((hash_v1(str.as_bytes()), offset as u32));
+        self.offsets.push((hash_v1(str.as_bytes()), offset));
         Ok(())
     }
 
     /// Builds the `Strings` table.
-    pub fn build(self) -> Strings {
-        let buckets = bucket_counts::get_bucket_count(self.offsets.len() as u32);
+    pub fn build(self) -> Result<Strings> {
+        let count = u32::try_from(self.offsets.len())
+            .map_err(|_| declio::Error::new("string table entry count exceeds u32"))?;
+        let buckets = bucket_counts::get_bucket_count(count)?;
         let mut ids = vec![0; buckets as usize];
-        let count = self.offsets.len() as u32;
 
         for (hash, offset) in self.offsets {
             for i in 0..buckets {
@@ -111,13 +125,13 @@ impl StringsBuilder {
             }
         }
 
-        Strings {
+        Ok(Strings {
             signature: StringsSignature,
             hash_version: HashVersion::V1,
             bytes: self.bytes,
             ids,
             name_count: count,
-        }
+        })
     }
 }
 
@@ -169,7 +183,7 @@ mod tests {
             offsets.push(builder.bytes.len() as u32);
             builder.add(name).unwrap();
         }
-        let strings = builder.build();
+        let strings = builder.build().unwrap();
         assert_eq!(strings.ids, [offsets[1], offsets[2], 0, offsets[0]]);
         assert_eq!(strings.name_count, 3);
         let mut bytes = Vec::new();
@@ -197,7 +211,8 @@ mod tests {
             bytes: b"\0a\0b\0".to_vec(),
             offsets: vec![(u32::MAX, 1), (u32::MAX, 3)],
         }
-        .build();
+        .build()
+        .unwrap();
         assert_eq!(strings.ids, [3, 0, 0, 1]);
     }
 
@@ -214,37 +229,29 @@ mod tests {
         assert_eq!(strings.get(StringOffset(u32::MAX)), None);
         assert_eq!(Strings::empty().get(StringOffset(0)), None);
     }
+
+    #[test]
+    fn builder_rejects_embedded_nul_without_mutating() {
+        let mut builder = StringsBuilder::default();
+        let bytes = builder.bytes.clone();
+        let offsets = builder.offsets.clone();
+        assert!(builder.add("a\0b").is_err());
+        assert_eq!(builder.bytes, bytes);
+        assert_eq!(builder.offsets, offsets);
+    }
 }
 
 mod bucket_counts {
-    static BUCKET_COUNTS: [(u32, u32); 28] = generate_buckets();
-
-    const fn generate_buckets() -> [(u32, u32); 28] {
-        let mut buf = [(0, 0); 28];
-        let mut cur_buckets = 1;
-        let mut len_buckets = 0;
-        let mut i = 0;
-        let mut j = 0;
-        loop {
-            if len_buckets == buf.len() {
-                return buf;
-            }
-            if cur_buckets * 3 / 4 < i {
-                buf[len_buckets] = (j, cur_buckets);
-                j = i;
-                cur_buckets = cur_buckets * 3 / 2 + 1;
-                len_buckets += 1;
-            }
-            i += 1;
-        }
-    }
+    use crate::result::Result;
 
     /// Gets the bucket count for a given number of strings.
-    pub fn get_bucket_count(n: u32) -> u32 {
-        let idx = BUCKET_COUNTS
-            .binary_search_by_key(&n, |(k, _)| *k)
-            .unwrap_or_else(|i| i - 1);
-        BUCKET_COUNTS[idx].1
+    pub fn get_bucket_count(n: u32) -> Result<u32> {
+        let mut cur_buckets: u64 = 1;
+        while cur_buckets * 3 / 4 < u64::from(n) {
+            cur_buckets = cur_buckets * 3 / 2 + 1;
+        }
+        u32::try_from(cur_buckets)
+            .map_err(|_| declio::Error::new("string table bucket count exceeds u32").into())
     }
 
     #[cfg(test)]
@@ -253,17 +260,21 @@ mod bucket_counts {
 
         #[test]
         fn get_bucket_counts() {
-            assert_eq!(get_bucket_count(0), 1);
-            assert_eq!(get_bucket_count(1), 2);
-            assert_eq!(get_bucket_count(2), 4);
-            assert_eq!(get_bucket_count(3), 4);
-            assert_eq!(get_bucket_count(4), 7);
-            assert_eq!(get_bucket_count(5), 7);
-            assert_eq!(get_bucket_count(6), 11);
-            assert_eq!(get_bucket_count(7), 11);
-            assert_eq!(get_bucket_count(8), 11);
-            assert_eq!(get_bucket_count(9), 17);
-            assert_eq!(get_bucket_count(20482), 40963);
+            assert_eq!(get_bucket_count(0).unwrap(), 1);
+            assert_eq!(get_bucket_count(1).unwrap(), 2);
+            assert_eq!(get_bucket_count(2).unwrap(), 4);
+            assert_eq!(get_bucket_count(3).unwrap(), 4);
+            assert_eq!(get_bucket_count(4).unwrap(), 7);
+            assert_eq!(get_bucket_count(5).unwrap(), 7);
+            assert_eq!(get_bucket_count(6).unwrap(), 11);
+            assert_eq!(get_bucket_count(7).unwrap(), 11);
+            assert_eq!(get_bucket_count(8).unwrap(), 11);
+            assert_eq!(get_bucket_count(9).unwrap(), 17);
+            assert_eq!(get_bucket_count(20482).unwrap(), 40963);
+            for n in [100_000, 1_000_000, 10_000_000] {
+                assert!(get_bucket_count(n).unwrap() > n);
+            }
+            assert!(get_bucket_count(u32::MAX).is_err());
         }
     }
 }

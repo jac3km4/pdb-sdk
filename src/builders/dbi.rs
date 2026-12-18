@@ -89,7 +89,7 @@ impl DbiBuilder {
             modules.push(res);
             files.push(names);
         }
-        let names = self.names.build();
+        let names = self.names.build()?;
 
         let section_headers = if self.section_headers.is_empty() {
             StreamIndex(u16::MAX)
