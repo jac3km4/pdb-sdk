@@ -13,7 +13,7 @@ pub(crate) const fn align_to(val: usize, align: usize) -> usize {
 ///
 /// Decoding rejects invalid UTF-8. Construction does not reject embedded NULs;
 /// such a value will decode only up to its first NUL when read back.
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
 pub struct StrBuf(Box<str>);
 
 impl StrBuf {

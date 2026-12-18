@@ -370,7 +370,7 @@ impl BlockIndex {
     }
 }
 
-#[derive(Clone, Copy, Encode, Decode, EncodedSize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Encode, Decode, EncodedSize)]
 #[declio(ctx_is = "constants::ENDIANESS")]
 /// A 16-bit MSF stream reference used by PDB records.
 ///

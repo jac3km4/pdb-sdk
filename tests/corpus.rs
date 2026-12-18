@@ -312,11 +312,8 @@ fn walk<R: Read + Seek>(reader: R, fixture: &Fixture, reverse: bool) -> Result<(
     for (offset, record) in tpi.records().iter().enumerate() {
         *kinds.entry(type_kind(record).to_owned()).or_insert(0) += 1;
         ensure!(std::ptr::eq(
-            tpi.record(
-                TypeIndex::try_from(first + offset as u32)
-                    .map_err(|_| anyhow::anyhow!("zero type index"))?
-            )
-            .unwrap(),
+            tpi.record(TypeIndex::try_from(first + offset as u32)?)
+                .unwrap(),
             record
         ));
     }
@@ -326,11 +323,8 @@ fn walk<R: Read + Seek>(reader: R, fixture: &Fixture, reverse: bool) -> Result<(
     for (offset, record) in ipi.records().iter().enumerate() {
         *kinds.entry(id_kind(record).to_owned()).or_insert(0) += 1;
         ensure!(std::ptr::eq(
-            ipi.record(
-                IdIndex::try_from(first + offset as u32)
-                    .map_err(|_| anyhow::anyhow!("zero ID index"))?
-            )
-            .unwrap(),
+            ipi.record(IdIndex::try_from(first + offset as u32)?)
+                .unwrap(),
             record
         ));
     }

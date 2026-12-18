@@ -737,7 +737,7 @@ mod wire_layout_tests {
     }
 }
 
-#[derive(Debug, Encode, Decode, EncodedSize)]
+#[derive(Debug, PartialEq, Eq, Encode, Decode, EncodedSize)]
 #[declio(ctx_is = "constants::ENDIANESS")]
 /// Section-relative live range of a local variable, excluding any listed gaps.
 pub struct LocalVariableRange {
@@ -749,7 +749,7 @@ pub struct LocalVariableRange {
     pub range: u16,
 }
 
-#[derive(Debug, Encode, Decode, EncodedSize)]
+#[derive(Debug, PartialEq, Eq, Encode, Decode, EncodedSize)]
 #[declio(ctx_is = "constants::ENDIANESS")]
 /// Subrange of a `LocalVariableRange` where the variable is not live.
 pub struct LocalVariableGap {
@@ -759,7 +759,7 @@ pub struct LocalVariableGap {
     pub range: u16,
 }
 
-#[derive(Debug, Encode, Decode, EncodedSize)]
+#[derive(Debug, PartialEq, Eq, Encode, Decode, EncodedSize)]
 #[declio(ctx_is = "constants::ENDIANESS")]
 /// Version information (major, minor, build).
 pub struct Version {
@@ -901,7 +901,7 @@ pub struct Procedure {
     pub name: StrBuf,
 }
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 8]
 /// Types of thunks.
 pub enum ThunkOrdinal {
@@ -923,7 +923,7 @@ pub enum ThunkOrdinal {
 
 impl_bitfield_specifier_codecs!(ThunkOrdinal);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 16]
 /// Types of trampolines.
 pub enum TrampolineType {
@@ -935,7 +935,7 @@ pub enum TrampolineType {
 
 impl_bitfield_specifier_codecs!(TrampolineType);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 8]
 /// Types of frame cookies.
 pub enum FrameCookie {
@@ -951,7 +951,7 @@ pub enum FrameCookie {
 
 impl_bitfield_specifier_codecs!(FrameCookie);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 8]
 /// Source language of the module.
 pub enum SourceLanguage {

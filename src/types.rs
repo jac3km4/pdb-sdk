@@ -329,7 +329,7 @@ impl EmbeddedBuf {
 }
 
 /// The version of the TPI/IPI stream.
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 32]
 pub enum TypeStreamVersion {
     V40 = 19_950_410,

@@ -690,18 +690,14 @@ mod vft_shape_tests {
             let mut input = bytes.as_slice();
             let decoded = VftShape::decode((), &mut input).unwrap();
             assert!(input.is_empty());
-            assert_eq!(
-                decoded.slots.iter().map(|s| *s as u8).collect::<Vec<_>>(),
-                shape.slots.iter().map(|s| *s as u8).collect::<Vec<_>>()
-            );
+            assert_eq!(decoded.slots, shape.slots);
         }
     }
 
     #[test]
     fn odd_unused_nibble_is_ignored() {
         let decoded = VftShape::decode((), &mut &[1, 0, 0x2f][..]).unwrap();
-        assert_eq!(decoded.slots.len(), 1);
-        assert_eq!(decoded.slots[0] as u8, 2);
+        assert_eq!(decoded.slots, [VFTableSlotKind::This]);
     }
 
     #[test]
@@ -733,7 +729,7 @@ mod vft_shape_tests {
             decoded
                 .slots
                 .iter()
-                .all(|s| *s as u8 == VFTableSlotKind::Near as u8)
+                .all(|s| *s == VFTableSlotKind::Near)
         );
         shape.slots.push(VFTableSlotKind::Near);
         let mut output = vec![];
@@ -742,7 +738,7 @@ mod vft_shape_tests {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 /// `LF_VTSHAPE` body: a `u16` slot count and two four-bit slot kinds per byte.
 ///
 /// The first slot occupies the high nibble; an unused final low nibble is ignored.
@@ -829,7 +825,7 @@ pub struct PointerProperties {
 
 impl_bitfield_codecs!(PointerProperties);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 5]
 /// CodeView pointer representation (for example, `Near32` or `Near64`).
 pub enum PointerKind {
@@ -863,7 +859,7 @@ pub enum PointerKind {
 
 impl_bitfield_specifier_codecs!(PointerKind);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 3]
 /// Mode of a pointer (e.g., pointer, L-value reference, member data pointer).
 pub enum PointerMode {
@@ -1054,7 +1050,7 @@ pub struct MemberProperties {
 
 impl_bitfield_codecs!(MemberProperties);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 8]
 /// Calling convention of a function (e.g., NearC, ThisCall).
 pub enum CallingConvention {
@@ -1110,7 +1106,7 @@ pub enum CallingConvention {
 
 impl_bitfield_specifier_codecs!(CallingConvention);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 16]
 /// Type of label (Near or Far).
 pub enum LabelType {
@@ -1122,7 +1118,7 @@ pub enum LabelType {
 
 impl_bitfield_specifier_codecs!(LabelType);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 4]
 /// Type of slot in a virtual function table.
 pub enum VFTableSlotKind {
@@ -1144,7 +1140,7 @@ pub enum VFTableSlotKind {
 
 impl_bitfield_specifier_codecs!(VFTableSlotKind);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 2]
 /// Access level for a class member (Private, Protected, Public).
 pub enum MemberAccess {
@@ -1160,7 +1156,7 @@ pub enum MemberAccess {
 
 impl_bitfield_specifier_codecs!(MemberAccess);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 3]
 /// Kind of a method (Virtual, Static, etc).
 pub enum MethodKind {
@@ -1192,7 +1188,7 @@ impl MethodKind {
 
 impl_bitfield_specifier_codecs!(MethodKind);
 
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 32]
 /// Supported direct simple-type indices, which need no TPI record.
 ///
@@ -1307,8 +1303,9 @@ impl From<BuiltinType> for TypeIndex {
     }
 }
 
-#[derive(Debug)]
 /// The index is not one of the direct simple types represented by `BuiltinType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("type index is not a direct built-in simple type")]
 pub struct NonBuiltinType;
 
 impl TryFrom<TypeIndex> for BuiltinType {

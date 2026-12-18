@@ -548,7 +548,7 @@ impl Ord for DataRegionOffset {
     }
 }
 
-#[derive(Debug, Encode, Decode, EncodedSize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode, EncodedSize)]
 #[declio(ctx_is = "constants::ENDIANESS")]
 /// CodeView register number, interpreted for the symbol's target architecture.
 pub struct Register(pub u16);

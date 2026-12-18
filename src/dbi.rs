@@ -680,7 +680,7 @@ mod tests {
 }
 
 /// The CPU type.
-#[derive(Debug, Clone, Copy, Specifier)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Specifier)]
 #[bits = 16]
 pub enum MachineType {
     /// Invalid machine type.

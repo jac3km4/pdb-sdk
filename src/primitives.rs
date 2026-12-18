@@ -14,12 +14,13 @@ use crate::result::Result;
 use crate::{codecs, constants};
 
 /// Byte offset into a string table, not an IPI string ID.
-#[derive(Debug, Clone, Copy, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 #[declio(ctx_is = "constants::ENDIANESS")]
 pub struct StringOffset(pub(crate) u32);
 
 /// Error indicating a type or ID index was zero.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("type or ID index must be non-zero")]
 pub struct IndexIsZero;
 
 macro_rules! record_index {
@@ -106,7 +107,7 @@ record_index!(TypeIndex);
 /// Raw 16-byte GUID used as part of the identity matching a PDB to an executable.
 ///
 /// This wrapper does not generate or validate identifiers.
-#[derive(Default, Encode, Decode, EncodedSize)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode, EncodedSize)]
 pub struct Guid(#[declio(with = "codecs::byte_array")] pub [u8; 16]);
 
 impl fmt::Debug for Guid {
@@ -139,7 +140,7 @@ impl fmt::Debug for Guid {
 /// Unsigned values below `LF_NUMERIC` encode directly in two bytes; larger
 /// values and signed variants use a leaf tag followed by the value. Encoding
 /// follows the selected variant rather than minimizing every value.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Integer {
     I16(i16),
     I32(i32),
