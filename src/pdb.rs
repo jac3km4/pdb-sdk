@@ -244,7 +244,8 @@ where
         let stream = self
             .get_indexed_stream(*index)
             .ok_or(Error::StreamNotFound("section HDR"))?;
-        SectionHeaderStream::read(stream)
+        let size = stream.get_ref().length();
+        SectionHeaderStream::read(stream, size)
     }
 
     /// Reads the Frame Data Stream (New FPO data).
@@ -256,7 +257,8 @@ where
         let stream = self
             .get_indexed_stream(*index)
             .ok_or(Error::StreamNotFound("frame data"))?;
-        FrameDataStream::read(stream)
+        let size = stream.get_ref().length();
+        FrameDataStream::read(stream, size)
     }
 
     /// Reads the FPO Data Stream.
@@ -268,7 +270,8 @@ where
         let stream = self
             .get_indexed_stream(*index)
             .ok_or(Error::StreamNotFound("fpo"))?;
-        FpoStream::read(stream)
+        let size = stream.get_ref().length();
+        FpoStream::read(stream, size)
     }
 
     /// Reads a Module Information Stream for a specific compiland, containing its symbols and line info.

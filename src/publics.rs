@@ -121,7 +121,20 @@ struct PublicsHeader {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
+    use crate::codeview::DataRegionOffset;
+    use crate::codeview::symbols::PublicProperties;
+    use crate::utils::StrBuf;
+
+    fn public_at(segment: u16, offset: u32, name: &str) -> Public {
+        Public {
+            properties: PublicProperties::new(),
+            offset: DataRegionOffset::new(offset, segment),
+            name: StrBuf::new(name),
+        }
+    }
 
     fn valid_gsi() -> Vec<u8> {
         let map = SymbolMap::from_symbols(&BTreeMap::<SymbolOffset, Public>::new()).unwrap();
@@ -177,5 +190,47 @@ mod tests {
                 "addr_map={addr_map}"
             );
         }
+    }
+
+    #[test]
+    fn from_publics_sorts_address_map_by_segment_and_offset() {
+        let mut map = BTreeMap::new();
+        map.insert(SymbolOffset(0), public_at(2, 0, "a"));
+        map.insert(SymbolOffset(20), public_at(1, 100, "b"));
+        map.insert(SymbolOffset(40), public_at(1, 10, "c"));
+        map.insert(SymbolOffset(60), public_at(3, 0, "d"));
+
+        let publics = Publics::from_publics(&map).unwrap();
+        assert_eq!(
+            publics.address_map(),
+            &[
+                SymbolOffset(40),
+                SymbolOffset(20),
+                SymbolOffset(0),
+                SymbolOffset(60),
+            ]
+        );
+        assert!(publics.thunk_map().is_empty());
+    }
+
+    #[test]
+    fn write_and_read_roundtrip_preserves_maps_and_position() {
+        let mut map = BTreeMap::new();
+        map.insert(SymbolOffset(0), public_at(2, 0, "first"));
+        map.insert(SymbolOffset(20), public_at(1, 100, "second"));
+        map.insert(SymbolOffset(40), public_at(1, 10, "third"));
+        let publics = Publics::from_publics(&map).unwrap();
+
+        let mut bytes = Vec::new();
+        publics.write_with_header(&mut bytes).unwrap();
+        let mut reader = Cursor::new(bytes.clone());
+        let decoded = Publics::read_with_header(&mut reader).unwrap();
+        assert_eq!(reader.position(), bytes.len() as u64);
+        assert_eq!(decoded.address_map(), publics.address_map());
+        assert_eq!(decoded.thunk_map(), publics.thunk_map());
+
+        let mut roundtrip = Vec::new();
+        decoded.write_with_header(&mut roundtrip).unwrap();
+        assert_eq!(roundtrip, bytes);
     }
 }

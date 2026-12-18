@@ -16,8 +16,7 @@ use crate::result::{Error, Result};
 use crate::strings::Strings;
 use crate::utils::StrBuf;
 use crate::{
-    BufMsfStream, StreamIndex, codecs, constants, impl_bitfield_codecs,
-    impl_bitfield_specifier_codecs,
+    StreamIndex, codecs, constants, impl_bitfield_codecs, impl_bitfield_specifier_codecs,
 };
 
 magic_bytes! {
@@ -438,8 +437,7 @@ pub struct SectionHeaderStream {
 impl SectionHeaderStream {
     const ENTRY_SIZE: u32 = 40;
 
-    pub(crate) fn read<R: io::Read + io::Seek>(mut reader: BufMsfStream<'_, R>) -> Result<Self> {
-        let size = reader.get_ref().length();
+    pub(crate) fn read<R: io::Read>(mut reader: R, size: u32) -> Result<Self> {
         if !size.is_multiple_of(Self::ENTRY_SIZE) {
             return Err(declio::Error::new("partial section-header record").into());
         }
@@ -474,8 +472,7 @@ pub struct FpoStream {
 impl FpoStream {
     const ENTRY_SIZE: u32 = 16;
 
-    pub(crate) fn read<R: io::Read + io::Seek>(mut reader: BufMsfStream<'_, R>) -> Result<Self> {
-        let size = reader.get_ref().length();
+    pub(crate) fn read<R: io::Read>(mut reader: R, size: u32) -> Result<Self> {
         if !size.is_multiple_of(Self::ENTRY_SIZE) {
             return Err(declio::Error::new("partial FPO record").into());
         }
@@ -518,8 +515,7 @@ pub struct FrameDataStream {
 impl FrameDataStream {
     const ENTRY_SIZE: u32 = 32;
 
-    pub(crate) fn read<R: io::Read + io::Seek>(mut reader: BufMsfStream<'_, R>) -> Result<Self> {
-        let size = reader.get_ref().length();
+    pub(crate) fn read<R: io::Read>(mut reader: R, size: u32) -> Result<Self> {
         match size % Self::ENTRY_SIZE {
             0 => (),
             4 => {
@@ -536,10 +532,9 @@ impl FrameDataStream {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufReader, Cursor};
+    use std::io::Cursor;
 
     use super::*;
-    use crate::msf::{BlockIndex, MsfStream, MsfStreamLayout};
 
     fn empty_header() -> DbiHeader {
         let mut bytes = [0; 64];
@@ -653,25 +648,21 @@ mod tests {
     fn auxiliary_streams_validate_record_sizes_and_decode_values() {
         for size in 0..=80u32 {
             let mut bytes = vec![0; size as usize];
-            let layout = MsfStreamLayout::new(vec![BlockIndex(0)], size);
-            let make_reader =
-                |bytes| BufReader::new(MsfStream::new(Cursor::new(bytes), &layout, 4096));
             assert_eq!(
-                SectionHeaderStream::read(make_reader(bytes.clone())).is_ok(),
+                SectionHeaderStream::read(Cursor::new(bytes.clone()), size).is_ok(),
                 size % 40 == 0
             );
             assert_eq!(
-                FpoStream::read(make_reader(bytes.clone())).is_ok(),
+                FpoStream::read(Cursor::new(bytes.clone()), size).is_ok(),
                 size % 16 == 0
             );
-            let frames = FrameDataStream::read(make_reader(bytes.clone()));
+            let frames = FrameDataStream::read(Cursor::new(bytes.clone()), size);
             assert_eq!(frames.is_ok(), matches!(size % 32, 0 | 4), "size {size}");
             if size == 32 || size == 36 {
                 let start = (size % 32) as usize;
                 bytes[start..start + 4].copy_from_slice(&123u32.to_le_bytes());
                 let mut source = Cursor::new(bytes);
-                let reader = BufReader::new(MsfStream::new(&mut source, &layout, 4096));
-                let frames = FrameDataStream::read(reader).unwrap();
+                let frames = FrameDataStream::read(&mut source, size).unwrap();
                 assert_eq!(frames.frames[0].rva_start, 123);
                 assert_eq!(source.position(), u64::from(size));
             }
