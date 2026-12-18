@@ -127,15 +127,24 @@ impl SymbolMap {
         R: io::Read,
     {
         let gsi_header = GsiHashHeader::decode((), &mut input)?;
-        let num_records = gsi_header.hr_size / 8;
-        let hash_records = Decode::decode(Len(num_records as usize), &mut input)?;
+        if !gsi_header.hr_size.is_multiple_of(8) {
+            return Err(declio::Error::new("GSI hash record size is not a multiple of 8").into());
+        }
+        let num_records = (gsi_header.hr_size / 8) as usize;
+        let hash_records = crate::codecs::fixed_list::decode((Len(num_records), ()), &mut input)?;
 
         let (bitmap, buckets) = if gsi_header.num_buckets == 0 {
             ([0u32; BITMAP_SIZE], Vec::new())
         } else {
             let bitmap: Bitmap = Decode::decode(constants::ENDIANESS, &mut input)?;
             let bucket_count: u32 = bitmap.iter().map(|b| b.count_ones()).sum();
-            let buckets = Decode::decode(
+            let expected_bytes = (BITMAP_SIZE as u64 + u64::from(bucket_count)) * 4;
+            if u64::from(gsi_header.num_buckets) != expected_bytes {
+                return Err(
+                    declio::Error::new("GSI bucket table size does not match bitmap").into(),
+                );
+            }
+            let buckets = crate::codecs::fixed_list::decode(
                 (Len(bucket_count as usize), constants::ENDIANESS),
                 &mut input,
             )?;
@@ -380,5 +389,40 @@ mod tests {
         assert!(map.hash_records.is_empty());
         assert!(map.buckets.is_empty());
         assert_eq!(map.bitmap, [0; BITMAP_SIZE]);
+    }
+
+    #[test]
+    fn rejects_unaligned_and_mismatched_gsi_headers_without_large_allocations() {
+        for (hr_size, num_buckets) in [(1, 0), (4, 0), (9, 0), (u32::MAX - 7, 0)] {
+            let header = GsiHashHeader {
+                signature: SignatureVersion,
+                ver_hdr: HdrVersion,
+                hr_size,
+                num_buckets,
+            };
+            let mut bytes = Vec::new();
+            header.encode((), &mut bytes).unwrap();
+            assert!(
+                SymbolMap::read_with_header(bytes.as_slice()).is_err(),
+                "hr_size={hr_size}"
+            );
+        }
+
+        let expected = (BITMAP_SIZE * 4) as u32;
+        for num_buckets in [expected - 4, expected + 4] {
+            let header = GsiHashHeader {
+                signature: SignatureVersion,
+                ver_hdr: HdrVersion,
+                hr_size: 0,
+                num_buckets,
+            };
+            let mut bytes = Vec::new();
+            header.encode((), &mut bytes).unwrap();
+            bytes.extend_from_slice(&[0; BITMAP_SIZE * 4]);
+            assert!(
+                SymbolMap::read_with_header(bytes.as_slice()).is_err(),
+                "num_buckets={num_buckets}"
+            );
+        }
     }
 }

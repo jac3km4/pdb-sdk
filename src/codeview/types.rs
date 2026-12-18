@@ -97,7 +97,10 @@ pub enum TypeRecord {
         /// Number of elements.
         count: u32,
         /// List of argument type indices.
-        #[declio(ctx = "(Len(*count as usize), constants::ENDIANESS)")]
+        #[declio(
+            with = "codecs::fixed_list",
+            ctx = "(Len(*count as usize), constants::ENDIANESS)"
+        )]
         arg_list: Vec<u32>,
     },
     #[declio(id = "constants::LF_FIELDLIST.into()")]
@@ -361,7 +364,10 @@ pub enum IdRecord {
         /// Number of arguments.
         count: u16,
         /// Build info arguments.
-        #[declio(ctx = "(Len(*count as usize), constants::ENDIANESS)")]
+        #[declio(
+            with = "codecs::fixed_list",
+            ctx = "(Len(*count as usize), constants::ENDIANESS)"
+        )]
         arguments: Vec<u32>,
     },
     #[declio(id = "constants::LF_SUBSTR_LIST.into()")]
@@ -370,7 +376,10 @@ pub enum IdRecord {
         /// Number of strings.
         count: u32,
         /// IPI string-record indices, represented here as `TypeIndex`.
-        #[declio(ctx = "(Len(*count as usize), constants::ENDIANESS)")]
+        #[declio(
+            with = "codecs::fixed_list",
+            ctx = "(Len(*count as usize), constants::ENDIANESS)"
+        )]
         strings: Vec<TypeIndex>,
     },
     #[declio(id = "constants::LF_STRING_ID.into()")]
@@ -601,6 +610,26 @@ mod wire_layout_tests {
     }
 
     #[test]
+    fn counted_lists_reject_truncated_huge_counts() {
+        let mut arglist = constants::LF_ARGLIST.to_le_bytes().to_vec();
+        arglist.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(TypeRecord::decode((), &mut arglist.as_slice()).is_err());
+
+        for kind in [constants::LF_BUILDINFO, constants::LF_SUBSTR_LIST] {
+            let mut input = kind.to_le_bytes().to_vec();
+            if kind == constants::LF_BUILDINFO {
+                input.extend_from_slice(&u16::MAX.to_le_bytes());
+            } else {
+                input.extend_from_slice(&u32::MAX.to_le_bytes());
+            }
+            assert!(
+                IdRecord::decode((), &mut input.as_slice()).is_err(),
+                "kind={kind:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn vftable_names_have_a_byte_length_and_stay_bounded() {
         let bytes = b"\x1d\x15\x01\x10\0\0\x02\x10\0\0\x08\0\0\0\x0b\0\0\0vt\0foo\0bar\0";
         let mut input = bytes.to_vec();
@@ -753,7 +782,7 @@ impl<Ctx: Copy> Decode<Ctx> for VftShape {
         R: std::io::Read,
     {
         let count = u16::decode(constants::ENDIANESS, reader)?;
-        let mut slots = Vec::with_capacity(count as usize);
+        let mut slots = Vec::new();
         for i in (0..usize::from(count)).step_by(2) {
             let byte = u8::decode(ctx, reader)?;
             let high = byte >> 4;

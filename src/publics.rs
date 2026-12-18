@@ -1,7 +1,7 @@
 //! Public-symbol indexes and address/thunk maps, separate from symbol records.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
 
 use declio::ctx::Len;
 use declio::{Decode, Encode, EncodedSize};
@@ -10,7 +10,7 @@ use derive_getters::Getters;
 use crate::codeview::symbols::Public;
 use crate::result::Result;
 use crate::symbol_map::SymbolMap;
-use crate::{SymbolOffset, constants};
+use crate::{SymbolOffset, codecs, constants};
 
 /// The public-symbol hash index with address and thunk maps.
 ///
@@ -46,13 +46,24 @@ impl Publics {
         R: io::Read,
     {
         let header = PublicsHeader::decode((), &mut input)?;
-        let globals = SymbolMap::read_with_header(&mut input)?;
+        let mut gsi_stream = input.by_ref().take(u64::from(header.sym_hash));
+        let globals = SymbolMap::read_with_header(&mut gsi_stream)?;
+        if gsi_stream.limit() != 0 {
+            return Err(
+                declio::Error::new("publics sym_hash size does not match GSI payload").into(),
+            );
+        }
+        if !header.addr_map.is_multiple_of(4) {
+            return Err(
+                declio::Error::new("publics address map size is not a multiple of 4").into(),
+            );
+        }
         let address_count = header.addr_map / 4;
-        let address_map = Decode::decode(
+        let address_map = codecs::fixed_list::decode(
             (Len(address_count as usize), constants::ENDIANESS),
             &mut input,
         )?;
-        let thunk_map = Decode::decode(
+        let thunk_map = codecs::fixed_list::decode(
             (Len(header.num_thunks as usize), constants::ENDIANESS),
             &mut input,
         )?;
@@ -99,4 +110,65 @@ struct PublicsHeader {
     reserved: [u8; 2],
     off_thunk_table: u32,
     num_sections: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_gsi() -> Vec<u8> {
+        let map = SymbolMap::from_symbols(&BTreeMap::<SymbolOffset, Public>::new());
+        let mut bytes = Vec::new();
+        map.write_with_header(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn publics_input(sym_hash: u32, addr_map: u32, num_thunks: u32, payload: &[u8]) -> Vec<u8> {
+        let header = PublicsHeader {
+            sym_hash,
+            addr_map,
+            num_thunks,
+            size_of_thunk: 0,
+            i_sect_thunk_table: 0,
+            reserved: [0; 2],
+            off_thunk_table: 0,
+            num_sections: 0,
+        };
+        let mut bytes = Vec::new();
+        header.encode((), &mut bytes).unwrap();
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    #[test]
+    fn rejects_truncated_or_mismatched_gsi_and_large_maps() {
+        let gsi = valid_gsi();
+        let gsi_len = gsi.len() as u32;
+        for sym_hash in [u32::MAX, gsi_len - 1, gsi_len + 1] {
+            let bytes = publics_input(sym_hash, 0, 0, &gsi);
+            assert!(
+                Publics::read_with_header(bytes.as_slice()).is_err(),
+                "sym_hash={sym_hash}"
+            );
+        }
+        for (addr_map, num_thunks) in [(u32::MAX - 3, 0), (0, u32::MAX)] {
+            let bytes = publics_input(gsi_len, addr_map, num_thunks, &gsi);
+            assert!(
+                Publics::read_with_header(bytes.as_slice()).is_err(),
+                "addr_map={addr_map}, num_thunks={num_thunks}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unaligned_address_map_size() {
+        let gsi = valid_gsi();
+        for addr_map in [1, 2, 3, 5] {
+            let bytes = publics_input(gsi.len() as u32, addr_map, 0, &gsi);
+            assert!(
+                Publics::read_with_header(bytes.as_slice()).is_err(),
+                "addr_map={addr_map}"
+            );
+        }
+    }
 }
