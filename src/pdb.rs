@@ -37,6 +37,13 @@ where
     /// absolute; embedding a PDB at a nonzero reader offset is not supported.
     pub fn open(mut reader: R) -> Result<Self> {
         let start = reader.stream_position()?;
+        if start != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "PDB reader must start at offset 0",
+            )
+            .into());
+        }
         let file_len = reader.seek(io::SeekFrom::End(0))?;
         reader.seek(io::SeekFrom::Start(start))?;
         let super_block = SuperBlock::decode((), &mut reader)?;
@@ -99,6 +106,9 @@ where
     }
 
     fn get_indexed_stream(&mut self, index: StreamIndex) -> Option<BufMsfStream<'_, &mut R>> {
+        if index.0 == u16::MAX {
+            return None;
+        }
         let layout = self.layouts.get(index.0 as usize)?;
         let msf = MsfStream::new(&mut self.inner, layout, self.block_size);
         Some(io::BufReader::new(msf))
@@ -210,7 +220,7 @@ where
     pub fn get_globals(&mut self, dbi: &DbiStream) -> Result<SymbolMap> {
         let stream = self
             .get_indexed_stream(dbi.header().global_symbol_stream_index)
-            .ok_or(Error::StreamNotFound("publics"))?;
+            .ok_or(Error::StreamNotFound("globals"))?;
         SymbolMap::read_with_header(stream)
     }
 
@@ -404,5 +414,39 @@ mod tests {
         for length in [0, 31, 55, bytes.len() - 1] {
             assert!(PdbFile::open(Cursor::new(&bytes[..length])).is_err());
         }
+    }
+
+    #[test]
+    fn rejects_nonzero_starting_position() {
+        let mut reader = Cursor::new(vec![0; 4]);
+        reader.set_position(1);
+        match PdbFile::open(reader).unwrap_err() {
+            Error::IoFailed(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidInput),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_index_u16_max_is_always_absent() {
+        let layouts = (0..=u16::MAX).map(|_| MsfStreamLayout::default()).collect();
+        let mut pdb = PdbFile {
+            inner: Cursor::new(Vec::<u8>::new()),
+            layouts,
+            block_size: BLOCK_SIZE as u32,
+        };
+        assert!(pdb.get_indexed_stream(StreamIndex(0)).is_some());
+        assert!(pdb.get_indexed_stream(StreamIndex(u16::MAX)).is_none());
+    }
+
+    #[test]
+    fn get_globals_reports_globals_when_stream_missing() {
+        let mut sink = Cursor::new(Vec::new());
+        PdbBuilder::default().commit(&mut sink).unwrap();
+        sink.set_position(0);
+        let mut pdb = PdbFile::open(sink).unwrap();
+        let dbi = pdb.get_dbi().unwrap();
+        pdb.layouts.clear();
+        let error = pdb.get_globals(&dbi).unwrap_err();
+        assert!(matches!(error, Error::StreamNotFound("globals")));
     }
 }

@@ -73,6 +73,13 @@ impl PdbBuilder {
     where
         S: io::Write + io::Seek,
     {
+        if sink.stream_position()? != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "PDB sink must start at offset 0",
+            )
+            .into());
+        }
         let mut allocator = StreamAllocator::default();
         // superblock
         sink.write_all(EMPTY_BLOCK)?;
@@ -194,7 +201,7 @@ impl Default for StreamAllocator {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Cursor, Read, Seek};
+    use std::io::{self, Cursor, Read, Seek};
 
     use declio::{Decode, EncodedSize};
 
@@ -331,5 +338,22 @@ mod tests {
         assert_eq!(ipi.header().type_record_bytes, 0);
         assert!(pdb.get_tpi_hash(&ipi)?.get_index("missing").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn commit_rejects_nonzero_starting_position() {
+        for position in [1, u64::from(DEFAULT_BLOCK_SIZE)] {
+            let mut sink = Cursor::new(vec![0xa5; position as usize]);
+            sink.set_position(position);
+            let error = PdbBuilder::default().commit(&mut sink).unwrap_err();
+            match error {
+                crate::result::Error::IoFailed(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+            assert_eq!(sink.position(), position);
+            assert!(sink.get_ref().iter().all(|&byte| byte == 0xa5));
+        }
     }
 }
