@@ -182,6 +182,34 @@ mod tests {
     }
 
     #[test]
+    fn optional_non_zero_propagates_conversion_errors() {
+        struct Small(bool);
+
+        impl TryFrom<u32> for Small {
+            type Error = ();
+
+            fn try_from(value: u32) -> Result<Self, Self::Error> {
+                match value {
+                    0 => Ok(Self(false)),
+                    1 => Ok(Self(true)),
+                    _ => Err(()),
+                }
+            }
+        }
+
+        assert!(
+            optional_non_zero::decode::<Small, _, _>((), &mut &[0; 4][..])
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            optional_non_zero::decode::<Small, _, _>((), &mut &[1, 0, 0, 0][..]).unwrap(),
+            Some(Small(true))
+        ));
+        assert!(optional_non_zero::decode::<Small, _, _>((), &mut &[2, 0, 0, 0][..]).is_err());
+    }
+
+    #[test]
     fn lists_reject_no_progress() {
         assert!(rem_list::decode::<NoProgress, _, _>((), &mut &[1][..]).is_err());
         assert!(padded_rem_list::decode::<NoProgress, _, _>((), &mut &[1, 2, 3, 4][..]).is_err());
@@ -368,7 +396,9 @@ pub mod optional_non_zero {
         if value == 0 {
             return Ok(None);
         }
-        Ok(A::try_from(value).ok())
+        A::try_from(value)
+            .map(Some)
+            .map_err(|_| Error::new("invalid non-zero index"))
     }
 
     #[inline]

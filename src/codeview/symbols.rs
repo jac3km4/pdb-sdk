@@ -630,6 +630,7 @@ impl SymbolRecord {
             | SymbolRecord::FileStatic { name, .. }
             | SymbolRecord::BasePointerRelative { name, .. }
             | SymbolRecord::RegisterRelative { name, .. }
+            | SymbolRecord::RegisterRelativeIndirect { name, .. }
             | SymbolRecord::UsingNamespace { name } => Some(name.as_ref()),
             SymbolRecord::Proc(proc)
             | SymbolRecord::GlobalProc(proc)
@@ -734,6 +735,18 @@ mod wire_layout_tests {
         for end in 0..bytes.len() {
             assert!(SymbolRecord::decode((), &mut &bytes[..end]).is_err());
         }
+    }
+
+    #[test]
+    fn register_relative_indirect_exposes_name() {
+        let record = SymbolRecord::RegisterRelativeIndirect {
+            offset: 0,
+            value_type: None,
+            flags: 0,
+            register: Register(0),
+            name: "indirect".into(),
+        };
+        assert_eq!(record.name(), Some("indirect"));
     }
 }
 
