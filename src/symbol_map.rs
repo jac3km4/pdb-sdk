@@ -42,10 +42,12 @@ pub struct SymbolMap {
 }
 
 impl SymbolMap {
-    pub(crate) fn from_symbols<S>(mapping: &BTreeMap<SymbolOffset, S>) -> Self
+    pub(crate) fn from_symbols<S>(mapping: &BTreeMap<SymbolOffset, S>) -> Result<Self>
     where
         S: NamedSymbol,
     {
+        let symbol_count = u32::try_from(mapping.len())
+            .map_err(|_| declio::Error::new("GSI symbol count exceeds u32"))?;
         #[derive(Clone, Copy)]
         struct PreparedEntry<'a> {
             offset: SymbolOffset,
@@ -82,7 +84,7 @@ impl SymbolMap {
             let end = bucket_starts
                 .get(bucket + 1)
                 .copied()
-                .unwrap_or(mapping.len() as u32);
+                .unwrap_or(symbol_count);
             while bucket_cursors[bucket] < end {
                 let index = bucket_cursors[bucket] as usize;
                 let target = entries[index].bucket;
@@ -97,7 +99,7 @@ impl SymbolMap {
         // are one-based; shared-stream and public address-map offsets are not.
         let mut slice = &bucket_starts[..];
         while let [start, tail @ ..] = slice {
-            let end = tail.first().copied().unwrap_or(mapping.len() as u32);
+            let end = tail.first().copied().unwrap_or(symbol_count);
 
             entries[*start as usize..end as usize].sort_unstable_by(|lhs, rhs| {
                 lhs.name
@@ -108,17 +110,26 @@ impl SymbolMap {
             slice = tail;
         }
 
+        // Symbol builder layouts reject offsets whose one-based GSI encoding
+        // would overflow u32.
         let hash_records = entries
             .into_iter()
-            .map(|entry| IndexRecord::new(SymbolOffset(entry.offset.0 + 1)))
-            .collect();
+            .map(|entry| {
+                let offset = entry
+                    .offset
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| declio::Error::new("GSI symbol offset exceeds u32"))?;
+                Ok(IndexRecord::new(SymbolOffset(offset)))
+            })
+            .collect::<std::result::Result<Vec<_>, declio::Error>>()?;
 
-        let (bitmap, buckets) = allocate_buckets(&bucket_starts, mapping.len() as u32);
-        Self {
+        let (bitmap, buckets) = allocate_buckets(&bucket_starts, symbol_count)?;
+        Ok(Self {
             hash_records,
             bitmap,
             buckets,
-        }
+        })
     }
 
     /// Reads a GSI header followed by hash records, bitmap, and bucket offsets.
@@ -163,18 +174,26 @@ impl SymbolMap {
     where
         S: io::Write,
     {
-        self.get_header().encode((), sink)?;
+        self.get_header()?.encode((), sink)?;
         self.encode((), sink)?;
         Ok(())
     }
 
-    pub(crate) fn get_header(&self) -> GsiHashHeader {
-        GsiHashHeader {
+    pub(crate) fn get_header(&self) -> Result<GsiHashHeader> {
+        let hr_size = u32::try_from(self.hash_records.encoded_size(()))
+            .map_err(|_| declio::Error::new("GSI hash record size exceeds u32"))?;
+        let num_buckets = self
+            .bitmap
+            .encoded_size(())
+            .checked_add(self.buckets.encoded_size(()))
+            .and_then(|size| u32::try_from(size).ok())
+            .ok_or_else(|| declio::Error::new("GSI bucket table size exceeds u32"))?;
+        Ok(GsiHashHeader {
             signature: SignatureVersion,
             ver_hdr: HdrVersion,
-            hr_size: self.hash_records.encoded_size(()) as u32,
-            num_buckets: (self.bitmap.encoded_size(()) + self.buckets.encoded_size(())) as u32,
-        }
+            hr_size,
+            num_buckets,
+        })
     }
 }
 
@@ -216,7 +235,7 @@ impl IndexRecord {
     }
 }
 
-fn allocate_buckets(bucket_starts: &[u32], size: u32) -> (Bitmap, Vec<u32>) {
+fn allocate_buckets(bucket_starts: &[u32], size: u32) -> Result<(Bitmap, Vec<u32>)> {
     let mut bitmap = [0u32; BITMAP_SIZE];
     let mut buckets = vec![];
 
@@ -230,12 +249,16 @@ fn allocate_buckets(bucket_starts: &[u32], size: u32) -> (Bitmap, Vec<u32>) {
                 None => {}
                 Some(&start) => {
                     *elem |= 1 << bit;
-                    buckets.push(start * 12);
+                    buckets.push(
+                        start
+                            .checked_mul(12)
+                            .ok_or_else(|| declio::Error::new("GSI bucket offset exceeds u32"))?,
+                    );
                 }
             }
         }
     }
-    (bitmap, buckets)
+    Ok((bitmap, buckets))
 }
 
 #[cfg(test)]
@@ -293,7 +316,7 @@ mod tests {
             .enumerate()
             .map(|(i, name)| (SymbolOffset(i as u32 * 20), Name(name)))
             .collect();
-        let map = SymbolMap::from_symbols(&mapping);
+        let map = SymbolMap::from_symbols(&mapping).unwrap();
         let mut bytes = Vec::new();
         map.write_with_header(&mut bytes).unwrap();
         let decoded = SymbolMap::read_with_header(&bytes[..]).unwrap();
@@ -369,7 +392,7 @@ mod tests {
                 )
             })
             .collect();
-        let map = SymbolMap::from_symbols(&mapping);
+        let map = SymbolMap::from_symbols(&mapping).unwrap();
         assert_eq!(map.hash_records.len(), mapping.len());
         let case_variant_offsets: Vec<_> = map
             .hash_records
@@ -385,10 +408,17 @@ mod tests {
 
     #[test]
     fn empty_index_has_no_buckets() {
-        let map = SymbolMap::from_symbols(&BTreeMap::<SymbolOffset, Name>::new());
+        let map = SymbolMap::from_symbols(&BTreeMap::<SymbolOffset, Name>::new()).unwrap();
         assert!(map.hash_records.is_empty());
         assert!(map.buckets.is_empty());
         assert_eq!(map.bitmap, [0; BITMAP_SIZE]);
+    }
+
+    #[test]
+    fn rejects_offset_that_overflows_one_based_encoding() {
+        let mut mapping = BTreeMap::new();
+        mapping.insert(SymbolOffset(u32::MAX), Name("overflow".into()));
+        assert!(SymbolMap::from_symbols(&mapping).is_err());
     }
 
     #[test]

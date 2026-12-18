@@ -118,9 +118,6 @@ impl PdbBuilder {
             io::Error::new(io::ErrorKind::InvalidData, "empty MSF directory block map")
         })?;
 
-        allocator.allocate(dir_layout);
-        allocator.allocate(addr_map_layout);
-
         let end = sink.stream_position()?;
         validate_file_extent(end)?;
         let block_size = u64::from(DEFAULT_BLOCK_SIZE);
@@ -180,10 +177,18 @@ struct StreamAllocator {
 impl StreamAllocator {
     const BUILTIN_STREAM_COUNT: usize = 5;
 
-    fn allocate(&mut self, layout: MsfStreamLayout) -> StreamIndex {
-        let idx = StreamIndex(self.streams.len() as u16);
+    fn allocate(&mut self, layout: MsfStreamLayout) -> Result<StreamIndex> {
+        let idx = u16::try_from(self.streams.len())
+            .ok()
+            .filter(|&n| n < u16::MAX)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "MSF stream count exceeds u16 limit",
+                )
+            })?;
         self.streams.push(layout);
-        idx
+        Ok(StreamIndex(idx))
     }
 
     fn insert_builtin(&mut self, stream: BuiltinStream, layout: MsfStreamLayout) {
@@ -254,6 +259,18 @@ mod tests {
             assert_eq!(stream.read(&mut [0])?, 0);
         }
         Ok(())
+    }
+
+    #[test]
+    fn stream_allocator_rejects_u16_max_sentinel_index() {
+        let mut allocator = StreamAllocator::default();
+        allocator
+            .streams
+            .resize_with(usize::from(u16::MAX) - 1, MsfStreamLayout::default);
+        let index = allocator.allocate(MsfStreamLayout::default()).unwrap();
+        assert_eq!(index.0, u16::MAX - 1);
+        assert!(allocator.allocate(MsfStreamLayout::default()).is_err());
+        assert_eq!(allocator.streams.len(), usize::from(u16::MAX));
     }
 
     #[test]

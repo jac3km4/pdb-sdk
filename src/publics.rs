@@ -28,17 +28,17 @@ pub struct Publics {
 }
 
 impl Publics {
-    pub(crate) fn from_publics(publics: &BTreeMap<SymbolOffset, Public>) -> Self {
-        let index = SymbolMap::from_symbols(publics);
+    pub(crate) fn from_publics(publics: &BTreeMap<SymbolOffset, Public>) -> Result<Self> {
+        let index = SymbolMap::from_symbols(publics)?;
 
         let mut address_map: Vec<_> = publics.keys().copied().collect();
         address_map.sort_by_key(|off| publics.get(off).map(|sym| &sym.offset));
 
-        Self {
+        Ok(Self {
             map: index,
             address_map,
             thunk_map: vec![],
-        }
+        })
     }
 
     pub(crate) fn read_with_header<R>(mut input: R) -> Result<Self>
@@ -79,10 +79,17 @@ impl Publics {
     where
         S: io::Write,
     {
-        let gsi_header = self.map.get_header();
+        let gsi_header = self.map.get_header()?;
+        let sym_hash = gsi_header
+            .encoded_size(())
+            .checked_add(self.map.encoded_size(()))
+            .and_then(|size| u32::try_from(size).ok())
+            .ok_or_else(|| declio::Error::new("publics GSI size exceeds u32"))?;
+        let addr_map = u32::try_from(self.address_map.encoded_size(()))
+            .map_err(|_| declio::Error::new("publics address map size exceeds u32"))?;
         let header = PublicsHeader {
-            sym_hash: (gsi_header.encoded_size(()) + self.map.encoded_size(())) as u32,
-            addr_map: self.address_map.encoded_size(()) as u32,
+            sym_hash,
+            addr_map,
             num_thunks: 0,
             size_of_thunk: 0,
             i_sect_thunk_table: 0,
@@ -117,7 +124,7 @@ mod tests {
     use super::*;
 
     fn valid_gsi() -> Vec<u8> {
-        let map = SymbolMap::from_symbols(&BTreeMap::<SymbolOffset, Public>::new());
+        let map = SymbolMap::from_symbols(&BTreeMap::<SymbolOffset, Public>::new()).unwrap();
         let mut bytes = Vec::new();
         map.write_with_header(&mut bytes).unwrap();
         bytes

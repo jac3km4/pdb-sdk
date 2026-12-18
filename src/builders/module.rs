@@ -51,7 +51,8 @@ impl ModuleBuilder {
     pub fn add_symbol(&mut self, symbol: SymbolRecord) -> SymbolOffset {
         let offset = SymbolOffset(self.offset);
         let size = u16::default_encoded_size(()) + symbol.encoded_size(());
-        self.offset += align_to(size, RECORD_ALIGNMENT) as u32;
+        let aligned = u32::try_from(align_to(size, RECORD_ALIGNMENT)).unwrap_or(u32::MAX);
+        self.offset = self.offset.saturating_add(aligned);
         self.symbols.push(symbol);
         offset
     }
@@ -70,6 +71,18 @@ impl ModuleBuilder {
         self
     }
 
+    pub(super) fn validate(&self) -> Result<u16> {
+        let num_files = u16::try_from(self.source_files.len())
+            .map_err(|_| declio::Error::new("module source-file count exceeds u16"))?;
+        if self.name.contains('\0') || self.obj_file_name.contains('\0') {
+            return Err(declio::Error::new("module and object names must not contain NUL").into());
+        }
+        if self.source_files.iter().any(|name| name.contains('\0')) {
+            return Err(declio::Error::new("source file names must not contain NUL").into());
+        }
+        Ok(num_files)
+    }
+
     pub(super) fn commit<S>(
         self,
         sink: &mut S,
@@ -78,15 +91,11 @@ impl ModuleBuilder {
     where
         S: io::Write + io::Seek,
     {
-        let num_files = u16::try_from(self.source_files.len())
-            .map_err(|_| declio::Error::new("module source-file count exceeds u16"))?;
-        if self.name.contains('\0') || self.obj_file_name.contains('\0') {
-            return Err(declio::Error::new("module and object names must not contain NUL").into());
-        }
+        let num_files = self.validate()?;
 
         let mut dbg_stream = DefaultMsfStreamWriter::new(sink)?;
         let layout = Module::new(self.symbols, self.debug_entries).write(&mut dbg_stream)?;
-        let debug_info_stream = allocator.allocate(dbg_stream.finish()?);
+        let debug_info_stream = allocator.allocate(dbg_stream.finish()?)?;
 
         let header = ModuleInfoHeader {
             module: 0,
@@ -135,6 +144,15 @@ mod tests {
             );
             assert!(sink.into_inner().is_empty());
         }
+    }
+
+    #[test]
+    fn add_symbol_saturates_instead_of_wrapping_offsets() {
+        let mut builder = builder("module", "object");
+        builder.offset = u32::MAX - 1;
+        let offset = builder.add_symbol(SymbolRecord::ScopeEnd);
+        assert_eq!(offset.0, u32::MAX - 1);
+        assert_eq!(builder.offset, u32::MAX);
     }
 
     #[test]

@@ -14,9 +14,10 @@ use crate::{MsfStreamLayout, StreamIndex, codecs, constants};
 ///
 /// The DBI header uses the AMD64 machine type. Section maps, contributions, and
 /// symbol addresses are caller-supplied and are not reconciled automatically.
-/// Module and section-map counts must fit the DBI `u16` fields; these limits
-/// are not checked before writing. Per-module source-file counts are checked.
-/// The legacy total source-file count wraps; module counts retain the true total.
+/// Module and section-map counts must fit the DBI `u16` fields; oversized counts
+/// and embedded NULs in source-file names are rejected before writing.
+/// Per-module source-file counts are checked. The legacy total source-file count
+/// wraps; module counts retain the true total.
 #[derive(Debug, Default)]
 pub struct DbiBuilder {
     pub(super) age: u32,
@@ -68,6 +69,15 @@ impl DbiBuilder {
     where
         S: io::Write + io::Seek,
     {
+        let num_modules = u16::try_from(self.modules.len())
+            .map_err(|_| declio::Error::new("DBI module count exceeds u16"))?;
+        let section_map_len = u16::try_from(self.section_entries.len())
+            .map_err(|_| declio::Error::new("DBI section map entry count exceeds u16"))?;
+        for module in &self.modules {
+            module.validate()?;
+        }
+        let names = self.names.build()?;
+
         let streams = self.symbols.commit(sink, allocator)?;
         let mut modules = Vec::with_capacity(self.modules.len());
         let mut files = Vec::with_capacity(self.modules.len());
@@ -89,7 +99,6 @@ impl DbiBuilder {
             modules.push(res);
             files.push(names);
         }
-        let names = self.names.build()?;
 
         let section_headers = if self.section_headers.is_empty() {
             StreamIndex(u16::MAX)
@@ -99,7 +108,7 @@ impl DbiBuilder {
                 section.encode((), &mut section_headers)?;
             }
             let section_headers_layout = section_headers.finish()?;
-            allocator.allocate(section_headers_layout)
+            allocator.allocate(section_headers_layout)?
         };
 
         self.debug_streams.push(StreamIndex(u16::MAX)); // fpo
@@ -115,7 +124,8 @@ impl DbiBuilder {
         self.debug_streams.push(StreamIndex(u16::MAX)); // original_section_headers
 
         let modi_stream_size =
-            codecs::padded_rem_list::encoded_size(&modules, constants::ENDIANESS) as u32;
+            u32::try_from(codecs::padded_rem_list::encoded_size(&modules, constants::ENDIANESS))
+                .map_err(|_| declio::Error::new("DBI module info substream exceeds u32"))?;
 
         let header = DbiHeader {
             signature: DbiSignature,
@@ -131,15 +141,22 @@ impl DbiBuilder {
             sym_record_stream_index: streams.symbols,
             rbld: 0,
             modi_stream_size,
-            sec_contr_stream_size: u16::default_encoded_size(()) as u32 * 2
-                + section_contribs.encoded_size(()) as u32,
-            section_map_size: u16::default_encoded_size(()) as u32 * 2
-                + self.section_entries.encoded_size(()) as u32,
-            file_info_size: file_info_size as u32,
+            sec_contr_stream_size: u32::try_from(
+                u16::default_encoded_size(()) * 2 + section_contribs.encoded_size(()),
+            )
+            .map_err(|_| declio::Error::new("DBI section contribution substream exceeds u32"))?,
+            section_map_size: u32::try_from(
+                u16::default_encoded_size(()) * 2 + self.section_entries.encoded_size(()),
+            )
+            .map_err(|_| declio::Error::new("DBI section map substream exceeds u32"))?,
+            file_info_size: u32::try_from(file_info_size)
+                .map_err(|_| declio::Error::new("DBI file info substream exceeds u32"))?,
             type_server_size: 0,
             mfc_type_server_index: 0,
-            optional_db_header_size: self.debug_streams.encoded_size(()) as u32,
-            ec_stream_size: names.encoded_size(()) as u32,
+            optional_db_header_size: u32::try_from(self.debug_streams.encoded_size(()))
+                .map_err(|_| declio::Error::new("DBI debug header substream exceeds u32"))?,
+            ec_stream_size: u32::try_from(names.encoded_size(()))
+                .map_err(|_| declio::Error::new("DBI EC substream exceeds u32"))?,
             flags: DbiFlags::new(),
             machine_type: MachineType::Amd64,
             reserved: Default::default(),
@@ -157,15 +174,13 @@ impl DbiBuilder {
         section_contribs.encode(((),), &mut stream)?;
 
         // section_map_size
-        let section_map_len = self.section_entries.len() as u16;
         section_map_len.encode(constants::ENDIANESS, &mut stream)?;
         section_map_len.encode(constants::ENDIANESS, &mut stream)?;
         self.section_entries.encode(((),), &mut stream)?;
 
-        let num_modules = modules.len() as u16;
         num_modules.encode(constants::ENDIANESS, &mut stream)?;
         (file_count as u16).encode(constants::ENDIANESS, &mut stream)?;
-        for index in 0..modules.len() as u16 {
+        for index in 0..num_modules {
             index.encode(constants::ENDIANESS, &mut stream)?;
         }
         for module in &modules {
@@ -176,8 +191,13 @@ impl DbiBuilder {
         }
         let mut offset: u32 = 0;
         for name in files.iter().flatten() {
+            let next = u32::try_from(name.len())
+                .ok()
+                .and_then(|len| len.checked_add(1))
+                .and_then(|len| offset.checked_add(len))
+                .ok_or_else(|| declio::Error::new("source file names exceed u32 offset"))?;
             offset.encode(constants::ENDIANESS, &mut stream)?;
-            offset += name.len() as u32 + 1;
+            offset = next;
         }
         for name in files.iter().flatten() {
             stream.write_all(name.as_bytes())?;
@@ -226,6 +246,62 @@ mod tests {
             stream.stream_position().unwrap(),
             u64::from(layout.byte_size)
         );
+    }
+
+    #[test]
+    fn commit_rejects_embedded_nul_source_file_before_writing() {
+        let contrib = SectionContrib::decode((), &mut &[0; 28][..]).unwrap();
+        let mut module = ModuleBuilder::new("module".into(), "object".into(), contrib);
+        module.add_source_file("bad\0name.c".into());
+        let mut builder = DbiBuilder::default();
+        builder.add_module(module);
+        let mut sink = Cursor::new(Vec::new());
+        assert!(
+            builder
+                .commit(&mut sink, &mut StreamAllocator::default())
+                .is_err()
+        );
+        assert!(sink.into_inner().is_empty());
+    }
+
+    #[test]
+    fn commit_rejects_invalid_module_metadata_before_writing() {
+        let contrib = SectionContrib::decode((), &mut &[0; 28][..]).unwrap();
+        for (name, object, file_count) in [
+            ("bad\0module", "object", 0),
+            ("module", "bad\0object", 0),
+            ("module", "object", usize::from(u16::MAX) + 1),
+        ] {
+            let mut module = ModuleBuilder::new(name.into(), object.into(), contrib.clone());
+            module.source_files = vec![String::new(); file_count];
+            let mut builder = DbiBuilder::default();
+            builder.add_module(module);
+            let mut sink = Cursor::new(Vec::new());
+            assert!(
+                builder
+                    .commit(&mut sink, &mut StreamAllocator::default())
+                    .is_err()
+            );
+            assert!(sink.into_inner().is_empty());
+        }
+    }
+
+    #[test]
+    fn commit_rejects_out_of_range_module_count_before_writing() {
+        let contrib = SectionContrib::decode((), &mut &[0; 28][..]).unwrap();
+        let builder = DbiBuilder {
+            modules: (0..=u16::MAX)
+                .map(|_| ModuleBuilder::new(String::new(), String::new(), contrib.clone()))
+                .collect(),
+            ..DbiBuilder::default()
+        };
+        let mut sink = Cursor::new(Vec::new());
+        assert!(
+            builder
+                .commit(&mut sink, &mut StreamAllocator::default())
+                .is_err()
+        );
+        assert!(sink.into_inner().is_empty());
     }
 
     #[test]

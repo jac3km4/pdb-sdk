@@ -55,6 +55,20 @@ impl InfoBuilder {
     where
         S: io::Write + io::Seek,
     {
+        let mut buffer_size = 0u32;
+        for (_, name) in &self.named_streams {
+            if name.contains('\0') {
+                return Err(declio::Error::new("named stream names must not contain NUL").into());
+            }
+            let size = u32::try_from(name.len())
+                .ok()
+                .and_then(|len| len.checked_add(1))
+                .ok_or_else(|| declio::Error::new("named stream name exceeds u32 length"))?;
+            buffer_size = buffer_size
+                .checked_add(size)
+                .ok_or_else(|| declio::Error::new("named stream buffer size exceeds u32"))?;
+        }
+
         let mut writer = DefaultMsfStreamWriter::new(sink)?;
 
         let header = PdbInfoHeader {
@@ -64,17 +78,14 @@ impl InfoBuilder {
             guid: self.guid,
         };
         header.encode((), &mut writer)?;
-        let buffer_size: u32 = self
-            .named_streams
-            .iter()
-            .map(|(_, s)| s.len() as u32 + 1)
-            .sum();
         buffer_size.encode(constants::ENDIANESS, &mut writer)?;
 
         let mut offsets = Vec::with_capacity(self.named_streams.len());
         let mut name_buffer = Vec::with_capacity(buffer_size as usize);
         for (index, name) in self.named_streams {
-            offsets.push((name_buffer.len() as u32, u32::from(u16::from(index))));
+            let offset = u32::try_from(name_buffer.len())
+                .map_err(|_| declio::Error::new("named stream name offset exceeds u32"))?;
+            offsets.push((offset, u32::from(u16::from(index))));
             StrBuf::new(name).encode((), &mut name_buffer)?;
         }
         io::Write::write_all(&mut writer, &name_buffer)?;
@@ -101,6 +112,17 @@ mod tests {
     use super::*;
     use crate::info::{NamedStreams, PdbInfo};
     use crate::msf::{DEFAULT_BLOCK_SIZE, MsfStream};
+
+    #[test]
+    fn commit_rejects_embedded_nul_named_stream_before_writing() {
+        let builder = InfoBuilder {
+            named_streams: vec![(StreamIndex(1), "bad\0name".into())],
+            ..InfoBuilder::default()
+        };
+        let mut sink = Cursor::new(Vec::new());
+        assert!(builder.commit(&mut sink).is_err());
+        assert!(sink.into_inner().is_empty());
+    }
 
     #[test]
     fn nonempty_named_stream_map_uses_start_offsets_and_stream_indices() {

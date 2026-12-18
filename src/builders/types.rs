@@ -104,13 +104,13 @@ where
     /// fail during commit. References and record kinds are not validated here.
     pub fn add(&mut self, name: &str, record: A) -> TypeIndex {
         let size = u16::default_encoded_size(()) + record.encoded_size(());
-        self.offset += align_to(size, RECORD_ALIGNMENT);
+        self.offset = self.offset.saturating_add(align_to(size, RECORD_ALIGNMENT));
         self.records.push(record);
         self.hashes
             .push(hash_v1(name.as_bytes()) % HASH_BUCKET_NUMBER);
 
         let index = TypeIndex::try_from(self.index).unwrap();
-        self.index += 1;
+        self.index = self.index.saturating_add(1);
         index
     }
 
@@ -130,25 +130,43 @@ where
             bucket_count: HASH_BUCKET_NUMBER,
         };
 
-        let last_index =
-            TypeIndex::try_from(FIRST_NON_BUILTIN_TYPE + self.records.len() as u32).unwrap();
+        let record_count = u32::try_from(self.records.len())
+            .map_err(|_| declio::Error::new("type record count exceeds u32"))?;
+        let last_index = FIRST_NON_BUILTIN_TYPE
+            .checked_add(record_count)
+            .and_then(|index| TypeIndex::try_from(index).ok())
+            .ok_or_else(|| declio::Error::new("type index range exceeds u32"))?;
 
         let mut type_buffer = std::io::Cursor::new(vec![]);
 
         for (index, typ) in self.records.into_iter().enumerate() {
+            let record_index = u32::try_from(index)
+                .ok()
+                .and_then(|index| FIRST_NON_BUILTIN_TYPE.checked_add(index))
+                .and_then(|index| TypeIndex::try_from(index).ok())
+                .ok_or_else(|| declio::Error::new("type record index exceeds u32"))?;
+            let offset = u32::try_from(type_buffer.position())
+                .map_err(|_| declio::Error::new("type record offset exceeds u32"))?;
             hash.index_offsets.push(IndexOffset {
-                index: (index as u32 + FIRST_NON_BUILTIN_TYPE).try_into().unwrap(),
-                offset: type_buffer.position() as u32,
+                index: record_index,
+                offset,
             });
             PrefixedRecord(typ).encode((), &mut type_buffer)?;
         }
 
+        let type_bytes = u32::try_from(type_buffer.get_ref().len())
+            .map_err(|_| declio::Error::new("type stream data exceeds u32 size"))?;
+        if type_buffer.get_ref().len() != self.offset {
+            return Err(
+                declio::Error::new("type stream data size does not match record offsets").into(),
+            );
+        }
+
         let hash_layout = hash.write(&mut writer)?;
-        let hash_stream = allocator.allocate(writer.finish()?);
+        let hash_stream = allocator.allocate(writer.finish()?)?;
 
         let mut writer = DefaultMsfStreamWriter::new(sink)?;
-        let header =
-            TypeStreamHeader::new(last_index, self.offset as u32, hash_stream, hash_layout);
+        let header = TypeStreamHeader::new(last_index, type_bytes, hash_stream, hash_layout);
         header.encode((), &mut writer)?;
 
         writer.write_all(&type_buffer.into_inner())?;
@@ -177,6 +195,19 @@ mod tests {
     use crate::builders::PdbBuilder;
     use crate::codeview::types::MemberProperties;
     use crate::utils::StrBuf;
+
+    #[test]
+    fn add_saturates_offsets_and_indices() {
+        let mut builder = TpiBuilder {
+            offset: usize::MAX,
+            index: u32::MAX,
+            ..Default::default()
+        };
+        let index = builder.add("record", TypeRecord::FieldList { fields: vec![] });
+        assert_eq!(u32::from(index), u32::MAX);
+        assert_eq!(builder.index, u32::MAX);
+        assert_eq!(builder.offset, usize::MAX);
+    }
 
     #[test]
     fn empty_field_list_is_one_record() {

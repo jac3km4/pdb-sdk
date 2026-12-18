@@ -92,6 +92,8 @@ impl Module {
     where
         S: io::Write + io::Seek,
     {
+        let c11_bytes = u32::try_from(self.c11_bytes.len())
+            .map_err(|_| declio::Error::new("module C11 byte length exceeds u32"))?;
         DebugSectionSignature.encode((), sink)?;
         for symbol in self.symbols {
             PrefixedRecord(symbol).encode((), sink)?;
@@ -104,11 +106,11 @@ impl Module {
         }
 
         let c13_bytes = sink.position() - start;
-        Bytes::<u32>::from(&self.global_ref_bytes).encode(constants::ENDIANESS, sink)?;
+        codecs::prefixed_bytes::encode(&self.global_ref_bytes, (), sink)?;
 
         let layout = ModuleLayout {
             sym_bytes,
-            c11_bytes: self.c11_bytes.len() as u32,
+            c11_bytes,
             c13_bytes,
         };
         Ok(layout)

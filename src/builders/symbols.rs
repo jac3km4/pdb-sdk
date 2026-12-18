@@ -28,7 +28,8 @@ impl<'a> PublicsBuilder<'a> {
     pub fn add(&mut self, public: Public) -> SymbolOffset {
         let offset = SymbolOffset(self.symbols.offset);
         let size = u16::default_encoded_size(()) * 2 + public.encoded_size(());
-        self.symbols.offset += align_to(size, RECORD_ALIGNMENT) as u32;
+        let aligned = u32::try_from(align_to(size, RECORD_ALIGNMENT)).unwrap_or(u32::MAX);
+        self.symbols.offset = self.symbols.offset.saturating_add(aligned);
         self.symbols.publics.insert(offset, public);
         offset
     }
@@ -65,7 +66,8 @@ impl SymbolsBuilder {
     pub fn add(&mut self, symbol: SymbolRecord) -> SymbolOffset {
         let offset = SymbolOffset(self.offset);
         let size = u16::default_encoded_size(()) + symbol.encoded_size(());
-        self.offset += align_to(size, RECORD_ALIGNMENT) as u32;
+        let aligned = u32::try_from(align_to(size, RECORD_ALIGNMENT)).unwrap_or(u32::MAX);
+        self.offset = self.offset.saturating_add(aligned);
         self.globals.insert(offset, symbol);
         offset
     }
@@ -110,6 +112,13 @@ impl SymbolsBuilder {
                 )
                 .into());
             }
+            if offset.0.checked_add(1).is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "symbol offset exceeds GSI one-based offset range",
+                )
+                .into());
+            }
             if size > usize::from(u16::MAX) + 2
                 || align_to(size, RECORD_ALIGNMENT) - 2 > usize::from(u16::MAX)
             {
@@ -144,15 +153,15 @@ impl SymbolsBuilder {
         // Emit the global index even when empty.
         let globals = {
             let mut globals_stream = DefaultMsfStreamWriter::new(sink)?;
-            Globals::from_symbols(&self.globals).write_with_header(&mut globals_stream)?;
-            allocator.allocate(globals_stream.finish()?)
+            Globals::from_symbols(&self.globals)?.write_with_header(&mut globals_stream)?;
+            allocator.allocate(globals_stream.finish()?)?
         };
 
         // Emit the public index even when empty.
         let publics = {
             let mut publics_stream = DefaultMsfStreamWriter::new(sink)?;
-            Publics::from_publics(&self.publics).write_with_header(&mut publics_stream)?;
-            allocator.allocate(publics_stream.finish()?)
+            Publics::from_publics(&self.publics)?.write_with_header(&mut publics_stream)?;
+            allocator.allocate(publics_stream.finish()?)?
         };
 
         // Consume in offset order without rebuilding either tree.
@@ -167,7 +176,7 @@ impl SymbolsBuilder {
             for (_, sym) in records {
                 PrefixedRecord(sym).encode((), &mut syms_stream)?;
             }
-            allocator.allocate(syms_stream.finish()?)
+            allocator.allocate(syms_stream.finish()?)?
         };
 
         Ok(SymbolStreams {
@@ -311,6 +320,23 @@ mod tests {
                 PrefixedRecord::<SymbolRecord>::decode_with_size(&mut cursor).unwrap();
             assert!(record.0.name().unwrap().starts_with("public_"));
         }
+    }
+
+    #[test]
+    fn add_saturates_instead_of_wrapping_offsets() {
+        let mut builder = SymbolsBuilder {
+            offset: u32::MAX - 1,
+            ..Default::default()
+        };
+        let first = builder.add(global("first"));
+        assert_eq!(first.0, u32::MAX - 1);
+        assert_eq!(builder.offset, u32::MAX);
+        let second = PublicsBuilder {
+            symbols: &mut builder,
+        }
+        .add(public("second", 1, 0));
+        assert_eq!(second.0, u32::MAX);
+        assert_eq!(builder.offset, u32::MAX);
     }
 
     #[test]
