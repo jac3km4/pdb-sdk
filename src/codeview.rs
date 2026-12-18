@@ -13,9 +13,8 @@ use std::io;
 use declio::{Decode, Encode, EncodedSize};
 use symbols::{Public, SymbolRecord};
 
-use crate::codecs;
-use crate::constants;
 use crate::utils::align_to;
+use crate::{codecs, constants};
 
 pub mod symbols;
 pub mod types;

@@ -4,8 +4,7 @@
 //! offsets, independent of physical file offsets and final-block padding.
 //! See LLVM's [MSF guide](https://llvm.org/docs/PDB/MsfFile.html).
 
-use std::fmt;
-use std::io;
+use std::{fmt, io};
 
 use declio::{Decode, Encode, EncodedSize, magic_bytes};
 
