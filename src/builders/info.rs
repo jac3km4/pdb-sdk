@@ -69,7 +69,7 @@ impl InfoBuilder {
                 .ok_or_else(|| declio::Error::new("named stream buffer size exceeds u32"))?;
         }
 
-        let mut writer = DefaultMsfStreamWriter::new(sink)?;
+        let mut writer = DefaultMsfStreamWriter::new(sink);
 
         let header = PdbInfoHeader {
             version: PdbVersion::Vc70,

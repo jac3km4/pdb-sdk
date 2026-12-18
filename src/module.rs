@@ -872,7 +872,7 @@ mod tests {
         );
         module.global_ref_bytes = vec![7, 8, 9];
         let mut sink = Cursor::new(Vec::new());
-        let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+        let mut writer = DefaultMsfStreamWriter::new(&mut sink);
         let layout = module.write(&mut writer).unwrap();
         assert_eq!(
             (layout.sym_bytes, layout.c11_bytes, layout.c13_bytes),

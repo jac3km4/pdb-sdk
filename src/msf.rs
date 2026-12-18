@@ -201,13 +201,12 @@ pub(crate) struct MsfStreamWriter<'a, S, const BLOCK_SIZE: u32> {
 
 impl<'a, S, const BLOCK_SIZE: u32> MsfStreamWriter<'a, S, BLOCK_SIZE> {
     /// Creates a new MSF stream writer.
-    pub fn new(sink: &'a mut S) -> io::Result<Self> {
-        let res = Self {
+    pub fn new(sink: &'a mut S) -> Self {
+        Self {
             sink,
             blocks: vec![],
             position: 0,
-        };
-        Ok(res)
+        }
     }
 
     /// Gets the current byte position within the stream.
@@ -292,9 +291,9 @@ where
             ));
         }
 
-        let read = self.sink.write(&buf[..len])?;
-        self.position += read as u32;
-        Ok(read)
+        let written = self.sink.write(&buf[..len])?;
+        self.position += written as u32;
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -330,9 +329,12 @@ impl FreeBlockMap {
         for block in layout.blocks {
             sink.seek(io::SeekFrom::Start(block.to_file_pos(main.block_size)))?;
             let available = (main.num_blocks - bit).min(main.block_size * 8);
-            for _ in 0..available / 8 {
-                sink.write_all(&[0x00])?;
-                bit += 8;
+            let mut zero_bytes = (available / 8) as usize;
+            bit += (zero_bytes as u32) * 8;
+            while zero_bytes != 0 {
+                let len = zero_bytes.min(EMPTY_BLOCK.len());
+                sink.write_all(&EMPTY_BLOCK[..len])?;
+                zero_bytes -= len;
             }
 
             if !available.is_multiple_of(8) {
@@ -395,8 +397,8 @@ mod tests {
     use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
     use super::{
-        BlockIndex, DEFAULT_BLOCK_SIZE, DefaultMsfStreamWriter, MsfStream, MsfStreamLayout,
-        MsfStreamWriter,
+        BlockIndex, DEFAULT_BLOCK_SIZE, DefaultMsfStreamWriter, FreeBlockMap, MsfHeader, MsfStream,
+        MsfStreamLayout, MsfStreamWriter, SuperBlock,
     };
 
     // Keep only the written suffix, even when physical positions are above 4 GiB.
@@ -463,6 +465,102 @@ mod tests {
         }
     }
 
+    fn test_super_block(block_size: u32, num_blocks: u32) -> SuperBlock {
+        SuperBlock {
+            magic: MsfHeader,
+            block_size,
+            free_block_map_block: 1,
+            num_blocks,
+            num_dir_bytes: 4,
+            unknown: 0,
+            block_map_addr: BlockIndex(3),
+        }
+    }
+
+    fn expected_fpm_bytes(block_size: u32, num_blocks: u32) -> Vec<(u64, Vec<u8>)> {
+        let mut blocks = Vec::new();
+        let mut remaining = num_blocks;
+        let mut fpm_block = 1u32;
+        while remaining != 0 {
+            let available = remaining.min(block_size * 8);
+            let mut bytes = vec![0u8; (available / 8) as usize];
+            if !available.is_multiple_of(8) {
+                let rem = available % 8;
+                bytes.push(!((1u8 << rem) - 1));
+            }
+            blocks.push((u64::from(fpm_block) * u64::from(block_size), bytes));
+            remaining -= available;
+            fpm_block += block_size;
+        }
+        blocks
+    }
+
+    #[test]
+    fn free_block_map_layout_and_write_mark_used_blocks() {
+        for (block_size, num_blocks, expected_blocks, expected_bytes) in [
+            (4096u32, 3u32, vec![1u32], 1u32),
+            (4096, 8, vec![1], 1),
+            (4096, 9, vec![1], 2),
+            (4096, 16, vec![1], 2),
+            (512, 4096, vec![1], 512),
+            (512, 4097, vec![1, 513], 513),
+            (512, 4105, vec![1, 513], 514),
+        ] {
+            let super_block = test_super_block(block_size, num_blocks);
+            let layout = FreeBlockMap::layout(&super_block);
+            assert_eq!(
+                layout
+                    .blocks
+                    .iter()
+                    .map(|block| block.0)
+                    .collect::<Vec<_>>(),
+                expected_blocks,
+                "block_size={block_size}, num_blocks={num_blocks}"
+            );
+            assert_eq!(
+                layout.byte_size, expected_bytes,
+                "block_size={block_size}, num_blocks={num_blocks}"
+            );
+
+            let expected = expected_fpm_bytes(block_size, num_blocks);
+            let last_pos = expected.last().unwrap().0;
+            let mut sink = Cursor::new(vec![0xffu8; (last_pos + u64::from(block_size)) as usize]);
+            FreeBlockMap::write(&super_block, &mut sink).unwrap();
+            let (last_pos, last_bytes) = expected.last().unwrap();
+            assert_eq!(
+                sink.position(),
+                last_pos + last_bytes.len() as u64,
+                "block_size={block_size}, num_blocks={num_blocks}"
+            );
+            for (pos, bytes) in expected {
+                let start = pos as usize;
+                assert_eq!(
+                    &sink.get_ref()[start..start + bytes.len()],
+                    bytes.as_slice(),
+                    "block_size={block_size}, num_blocks={num_blocks}, pos={pos}"
+                );
+                let end = start + block_size as usize;
+                assert!(
+                    sink.get_ref()[start + bytes.len()..end]
+                        .iter()
+                        .all(|&byte| byte == 0xff),
+                    "trailing bytes overwritten at pos={pos}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn free_block_map_empty_layout_is_empty() {
+        let super_block = test_super_block(4096, 0);
+        let layout = FreeBlockMap::layout(&super_block);
+        assert!(layout.blocks.is_empty());
+        assert_eq!(layout.byte_size, 0);
+        let mut sink = Cursor::new(Vec::new());
+        FreeBlockMap::write(&super_block, &mut sink).unwrap();
+        assert!(sink.get_ref().is_empty());
+    }
+
     #[test]
     fn interrupted_and_zero_writes_acquire_each_block_once() {
         let bs = u64::from(DEFAULT_BLOCK_SIZE);
@@ -480,7 +578,7 @@ mod tests {
                 sink.zero_at = zero_next.then_some(first_data);
                 sink.fail_at = (!zero_next).then_some(first_data);
                 let payload = patterned_bytes(bs as usize + 7);
-                let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+                let mut writer = DefaultMsfStreamWriter::new(&mut sink);
                 if zero_next {
                     assert_eq!(writer.write(&payload).unwrap(), 0);
                     assert_eq!(writer.position(), 0);
@@ -509,7 +607,7 @@ mod tests {
             let mut sink = VirtualSink::new(base);
             sink.fail_at = Some(base + offset);
             sink.fail_kind = io::ErrorKind::Other;
-            let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+            let mut writer = DefaultMsfStreamWriter::new(&mut sink);
             assert_eq!(
                 writer.write(b"value").unwrap_err().kind(),
                 io::ErrorKind::Other
@@ -538,7 +636,7 @@ mod tests {
     fn physical_offsets_are_divided_before_narrowing() {
         let base = 1u64 << 32;
         let mut sink = VirtualSink::new(base);
-        let mut writer = MsfStreamWriter::<_, 8192>::new(&mut sink).unwrap();
+        let mut writer = MsfStreamWriter::<_, 8192>::new(&mut sink);
         writer.write_all(b"large offset").unwrap();
         let layout = writer.finish().unwrap();
         assert_eq!(layout.blocks[0].0, (base / 8192) as u32);
@@ -555,7 +653,7 @@ mod tests {
         let bs = u64::from(DEFAULT_BLOCK_SIZE);
         let boundary = 1u64 << 32;
         let mut sink = VirtualSink::new(boundary - 2 * bs);
-        let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+        let mut writer = DefaultMsfStreamWriter::new(&mut sink);
         writer.write_all(&vec![0x42; bs as usize]).unwrap();
         assert_eq!(writer.position(), DEFAULT_BLOCK_SIZE);
         assert_eq!(
@@ -575,7 +673,7 @@ mod tests {
 
         for base in [boundary - bs, boundary, boundary + bs, u64::MAX - (bs - 1)] {
             let mut sink = VirtualSink::new(base);
-            let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+            let mut writer = DefaultMsfStreamWriter::new(&mut sink);
             assert_eq!(
                 writer.write(b"x").unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
@@ -752,7 +850,7 @@ mod tests {
         let bs = DEFAULT_BLOCK_SIZE as usize;
         let mut sink = Cursor::new(vec![0xa5; start_block * bs]);
         sink.set_position((start_block * bs) as u64);
-        let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+        let mut writer = DefaultMsfStreamWriter::new(&mut sink);
         assert_eq!(writer.write(&[]).unwrap(), 0);
         let mut written = 0;
         for chunk in payload.chunks(chunk_size) {
@@ -848,7 +946,7 @@ mod tests {
         for size in [0, 1, 4095, 4096, 4097] {
             let mut sink = Cursor::new(vec![0; 3 * 4096]);
             sink.set_position(3 * 4096);
-            let mut writer = DefaultMsfStreamWriter::new(&mut sink).unwrap();
+            let mut writer = DefaultMsfStreamWriter::new(&mut sink);
             writer.write_all(&vec![0x42; size]).unwrap();
             let layout = writer.finish().unwrap();
             assert_eq!(layout.byte_size as usize, size);

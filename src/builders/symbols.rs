@@ -152,14 +152,14 @@ impl SymbolsBuilder {
 
         // Emit the global index even when empty.
         let globals = {
-            let mut globals_stream = DefaultMsfStreamWriter::new(sink)?;
+            let mut globals_stream = DefaultMsfStreamWriter::new(sink);
             Globals::from_symbols(&self.globals)?.write_with_header(&mut globals_stream)?;
             allocator.allocate(globals_stream.finish()?)?
         };
 
         // Emit the public index even when empty.
         let publics = {
-            let mut publics_stream = DefaultMsfStreamWriter::new(sink)?;
+            let mut publics_stream = DefaultMsfStreamWriter::new(sink);
             Publics::from_publics(&self.publics)?.write_with_header(&mut publics_stream)?;
             allocator.allocate(publics_stream.finish()?)?
         };
@@ -172,7 +172,7 @@ impl SymbolsBuilder {
                 .map(|(offset, public)| (offset, SymbolRecord::Public32(public))),
         );
         let symbols = {
-            let mut syms_stream = DefaultMsfStreamWriter::new(sink)?;
+            let mut syms_stream = DefaultMsfStreamWriter::new(sink);
             for (_, sym) in records {
                 PrefixedRecord(sym).encode((), &mut syms_stream)?;
             }

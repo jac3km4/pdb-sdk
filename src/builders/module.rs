@@ -93,7 +93,7 @@ impl ModuleBuilder {
     {
         let num_files = self.validate()?;
 
-        let mut dbg_stream = DefaultMsfStreamWriter::new(sink)?;
+        let mut dbg_stream = DefaultMsfStreamWriter::new(sink);
         let layout = Module::new(self.symbols, self.debug_entries).write(&mut dbg_stream)?;
         let debug_info_stream = allocator.allocate(dbg_stream.finish()?)?;
 

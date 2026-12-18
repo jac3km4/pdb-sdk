@@ -98,7 +98,7 @@ impl PdbBuilder {
         allocator.insert_builtin(BuiltinStream::Tpi, tpi_layout);
         allocator.insert_builtin(BuiltinStream::Ipi, ipi_layout);
 
-        let mut directory = DefaultMsfStreamWriter::new(&mut sink)?;
+        let mut directory = DefaultMsfStreamWriter::new(&mut sink);
         let num_streams = allocator.streams.len() as u32;
         num_streams.encode(constants::ENDIANESS, &mut directory)?;
         for stream in &allocator.streams {
@@ -164,7 +164,7 @@ where
         )
         .into());
     }
-    let mut writer = DefaultMsfStreamWriter::new(sink)?;
+    let mut writer = DefaultMsfStreamWriter::new(sink);
     directory.blocks.encode(((),), &mut writer)?;
     Ok(writer.finish()?)
 }

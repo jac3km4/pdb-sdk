@@ -103,7 +103,7 @@ impl DbiBuilder {
         let section_headers = if self.section_headers.is_empty() {
             StreamIndex(u16::MAX)
         } else {
-            let mut section_headers = DefaultMsfStreamWriter::new(sink)?;
+            let mut section_headers = DefaultMsfStreamWriter::new(sink);
             for section in self.section_headers {
                 section.encode((), &mut section_headers)?;
             }
@@ -162,7 +162,7 @@ impl DbiBuilder {
             reserved: Default::default(),
         };
 
-        let mut stream = DefaultMsfStreamWriter::new(sink)?;
+        let mut stream = DefaultMsfStreamWriter::new(sink);
         // header size
         header.encode((), &mut stream)?;
 

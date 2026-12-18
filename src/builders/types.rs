@@ -122,7 +122,7 @@ where
     where
         S: io::Write + io::Seek,
     {
-        let mut writer = DefaultMsfStreamWriter::new(sink)?;
+        let mut writer = DefaultMsfStreamWriter::new(sink);
         let mut hash = TypeHash {
             hash_values: self.hashes,
             index_offsets: vec![],
@@ -165,7 +165,7 @@ where
         let hash_layout = hash.write(&mut writer)?;
         let hash_stream = allocator.allocate(writer.finish()?)?;
 
-        let mut writer = DefaultMsfStreamWriter::new(sink)?;
+        let mut writer = DefaultMsfStreamWriter::new(sink);
         let header = TypeStreamHeader::new(last_index, type_bytes, hash_stream, hash_layout);
         header.encode((), &mut writer)?;
 
