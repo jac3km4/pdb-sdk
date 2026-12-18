@@ -158,11 +158,7 @@ impl Decode for DebugSubsectionEntry {
     fn decode<R: Read>((): (), reader: &mut R) -> std::result::Result<Self, declio::Error> {
         let record_type = DebugSubsectionRecordType::decode((), reader)?;
         let length = u32::decode(constants::ENDIANESS, reader)?;
-        let mut data = Vec::new();
-        reader.take(u64::from(length)).read_to_end(&mut data)?;
-        if data.len() as u64 != u64::from(length) {
-            return Err(declio::Error::new("truncated C13 subsection"));
-        }
+        let data = codecs::read_bytes(reader, u64::from(length))?;
         // PDB lengths already include padding. Also consume external padding
         // when reading a subsection whose header declares an unaligned length.
         let padding = ((4 - length % 4) % 4) as usize;

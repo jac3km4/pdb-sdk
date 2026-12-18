@@ -13,6 +13,7 @@ use std::io;
 use declio::{Decode, Encode, EncodedSize};
 use symbols::{Public, SymbolRecord};
 
+use crate::codecs;
 use crate::constants;
 use crate::utils::align_to;
 
@@ -508,9 +509,7 @@ where
 
         // CodeView padding is a descending run of LF_PADn markers
         let padding = full_size - size;
-        for i in (1..=padding).rev() {
-            writer.write_all(&[i as u8 | constants::LF_PAD0])?;
-        }
+        codecs::write_codeview_padding(writer, padding)?;
         Ok(())
     }
 }

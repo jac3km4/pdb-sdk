@@ -94,12 +94,13 @@ impl DbiStream {
             }
         };
 
-        let mut file_names = vec![];
-        read_incrementally(&mut file_info_stream, &mut file_names)?;
+        let remaining = file_info_stream.limit();
+        let file_names = codecs::read_bytes(&mut file_info_stream, remaining)?;
         require_consumed(file_info_stream.limit())?;
 
-        let type_server_stream = read_substream(&mut reader, header.type_server_size)?;
-        let ec_bytes = read_substream(&mut reader, header.ec_stream_size)?;
+        let type_server_stream =
+            codecs::read_bytes(&mut reader, u64::from(header.type_server_size))?;
+        let ec_bytes = codecs::read_bytes(&mut reader, u64::from(header.ec_stream_size))?;
         let ec_stream = if ec_bytes.len() >= 4 && ec_bytes[0..4] == 0xEFFE_EFFE_u32.to_le_bytes() {
             let mut bytes = ec_bytes.as_slice();
             let strings = Strings::decode((), &mut bytes)?;
@@ -112,7 +113,10 @@ impl DbiStream {
         if !header.optional_db_header_size.is_multiple_of(2) {
             return Err(declio::Error::new("DBI debug header has a partial stream index").into());
         }
-        let dbg_streams = read_records(&mut reader, header.optional_db_header_size / 2)?;
+        let dbg_streams = codecs::fixed_list::decode(
+            (Len((header.optional_db_header_size / 2) as usize), ()),
+            &mut reader,
+        )?;
 
         let dbi = DbiStream {
             header,
@@ -130,76 +134,11 @@ impl DbiStream {
     }
 }
 
-// Read into a fixed scratch buffer first: neither `Read` nor a declared DBI size
-// guarantees the bytes exist, so allocation must follow successful reads.
-fn read_incrementally<R: Read>(reader: &mut R, bytes: &mut Vec<u8>) -> io::Result<()> {
-    let mut scratch = [0; 8192];
-    loop {
-        match reader.read(&mut scratch) {
-            Ok(0) => return Ok(()),
-            Ok(count) => bytes.extend_from_slice(&scratch[..count]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 fn require_consumed(remaining: u64) -> Result<()> {
     if remaining != 0 {
         return Err(declio::Error::new("DBI substream size does not match its contents").into());
     }
     Ok(())
-}
-
-fn read_substream<R: Read>(reader: &mut R, size: u32) -> Result<Vec<u8>> {
-    let mut stream = reader.take(u64::from(size));
-    let mut bytes = Vec::new();
-    read_incrementally(&mut stream, &mut bytes)?;
-    require_consumed(stream.limit())?;
-    Ok(bytes)
-}
-
-fn read_records<T: Decode, R: Read>(reader: &mut R, count: u32) -> Result<Vec<T>> {
-    let mut records = Vec::new();
-    for _ in 0..count {
-        records.push(T::decode((), reader)?);
-    }
-    Ok(records)
-}
-
-// Unlike a count-sized allocation, this also bounds memory use on truncated
-// generic readers whose declared record count cannot be checked up front.
-mod incremental_list {
-    use super::*;
-
-    pub fn decode<T: Decode<Ctx>, Ctx: Copy, R: Read>(
-        (Len(count), ctx): (Len, Ctx),
-        reader: &mut R,
-    ) -> std::result::Result<Vec<T>, declio::Error> {
-        let mut records = Vec::new();
-        for _ in 0..count {
-            records.push(T::decode(ctx, reader)?);
-        }
-        Ok(records)
-    }
-
-    pub fn encode<T: Encode<Ctx>, Ctx: Copy, W: io::Write>(
-        records: &[T],
-        (_, ctx): (Len, Ctx),
-        writer: &mut W,
-    ) -> std::result::Result<(), declio::Error> {
-        for record in records {
-            record.encode(ctx, writer)?;
-        }
-        Ok(())
-    }
-
-    pub fn encoded_size<T: EncodedSize<Ctx>, Ctx: Copy>(
-        records: &[T],
-        (_, ctx): (Len, Ctx),
-    ) -> usize {
-        records.iter().map(|record| record.encoded_size(ctx)).sum()
-    }
 }
 
 /// The fixed-size header of the DBI stream.
@@ -386,7 +325,7 @@ pub struct SectionMap {
     /// Number of logical segment descriptors.
     pub sec_count_log: u16,
     /// Array of segment descriptors.
-    #[declio(with = "incremental_list", ctx = "(Len(*sec_count as usize), ())")]
+    #[declio(with = "codecs::fixed_list", ctx = "(Len(*sec_count as usize), ())")]
     pub entries: Vec<SectionMapEntry>,
 }
 
@@ -426,19 +365,19 @@ pub struct FileInfo {
     pub num_source_files: u16,
     /// Array of module indices.
     #[declio(
-        with = "incremental_list",
+        with = "codecs::fixed_list",
         ctx = "(Len(*num_modules as usize), constants::ENDIANESS)"
     )]
     pub module_indicies: Vec<u16>,
     /// Array of integers, containing the number of source files contributing to each module.
     #[declio(
-        with = "incremental_list",
+        with = "codecs::fixed_list",
         ctx = "(Len(*num_modules as usize), constants::ENDIANESS)"
     )]
     pub module_file_counts: Vec<u16>,
     /// Byte offsets into the DBI filename buffer, pointing to NUL-terminated names.
     #[declio(
-        with = "incremental_list",
+        with = "codecs::fixed_list",
         ctx = "(Len(module_file_counts.iter().map(|&count| usize::from(count)).sum()), constants::ENDIANESS)"
     )]
     pub file_name_offsets: Vec<u32>,
@@ -504,7 +443,8 @@ impl SectionHeaderStream {
         if !size.is_multiple_of(Self::ENTRY_SIZE) {
             return Err(declio::Error::new("partial section-header record").into());
         }
-        let records = read_records(&mut reader, size / Self::ENTRY_SIZE)?;
+        let records =
+            codecs::fixed_list::decode((Len((size / Self::ENTRY_SIZE) as usize), ()), &mut reader)?;
         Ok(Self { headers: records })
     }
 }
@@ -539,7 +479,8 @@ impl FpoStream {
         if !size.is_multiple_of(Self::ENTRY_SIZE) {
             return Err(declio::Error::new("partial FPO record").into());
         }
-        let records = read_records(&mut reader, size / Self::ENTRY_SIZE)?;
+        let records =
+            codecs::fixed_list::decode((Len((size / Self::ENTRY_SIZE) as usize), ()), &mut reader)?;
         Ok(Self { records })
     }
 }
@@ -587,7 +528,8 @@ impl FrameDataStream {
             }
             _ => return Err(declio::Error::new("partial frame-data record").into()),
         }
-        let frames = read_records(&mut reader, size / Self::ENTRY_SIZE)?;
+        let frames =
+            codecs::fixed_list::decode((Len((size / Self::ENTRY_SIZE) as usize), ()), &mut reader)?;
         Ok(Self { frames })
     }
 }

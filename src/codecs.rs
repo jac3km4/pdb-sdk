@@ -31,6 +31,17 @@ pub(crate) fn read_bytes<R: std::io::Read>(
     Ok(bytes)
 }
 
+/// Writes descending CodeView `LF_PADn` bytes for `padding` bytes of alignment.
+pub(crate) fn write_codeview_padding<W: std::io::Write>(
+    writer: &mut W,
+    padding: usize,
+) -> Result<(), declio::Error> {
+    for i in (1..=padding).rev() {
+        writer.write_all(&[i as u8 | crate::constants::LF_PAD0])?;
+    }
+    Ok(())
+}
+
 /// A byte region whose size is supplied by its containing header.
 pub(crate) mod sized_bytes {
     pub fn decode<R: std::io::Read>(size: u64, reader: &mut R) -> Result<Vec<u8>, declio::Error> {
@@ -76,7 +87,7 @@ pub(crate) mod prefixed_bytes {
 /// Fixed-count elements allocated only after each element decodes successfully.
 pub(crate) mod fixed_list {
     use declio::ctx::Len;
-    use declio::{Decode, Encode};
+    use declio::{Decode, Encode, EncodedSize};
 
     pub fn decode<T: Decode<Ctx>, Ctx: Copy, R: std::io::Read>(
         (Len(count), ctx): (Len, Ctx),
@@ -98,6 +109,13 @@ pub(crate) mod fixed_list {
             record.encode(ctx, writer)?;
         }
         Ok(())
+    }
+
+    pub fn encoded_size<T: EncodedSize<Ctx>, Ctx: Copy>(
+        records: &[T],
+        (_, ctx): (Len, Ctx),
+    ) -> usize {
+        records.iter().map(|record| record.encoded_size(ctx)).sum()
     }
 }
 
@@ -498,10 +516,7 @@ pub mod padded_rem_list {
 
             let size = elem.encoded_size(ctx);
             let padding = align_to(size, RECORD_ALIGNMENT) - size;
-            // CodeView padding is a descending run of LF_PADn markers
-            for i in (1..=padding).rev() {
-                writer.write_all(&[i as u8 | crate::constants::LF_PAD0])?;
-            }
+            super::write_codeview_padding(writer, padding)?;
         }
         Ok(())
     }
